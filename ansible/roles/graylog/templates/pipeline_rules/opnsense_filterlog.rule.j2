@@ -1,0 +1,16 @@
+rule "opnsense filterlog base fields"
+// Stage 1. Fields common to every filterlog line:
+// rule,sub-rule,anchor,tracker,interface,reason,action,direction,ip-version,...
+// The limit keeps empty fields at the end of the line (Java's split drops them otherwise).
+when
+  has_field("application_name") && to_string($message.application_name) == "filterlog"
+then
+  let f = split(",", to_string($message.message), 64);
+  set_field("fw_rule_number", f[0]);
+  set_field("fw_tracker", f[3]);
+  set_field("fw_interface", f[4]);
+  set_field("fw_reason", f[5]);
+  set_field("fw_action", f[6]);
+  set_field("fw_direction", f[7]);
+  set_field("fw_ip_version", f[8]);
+end

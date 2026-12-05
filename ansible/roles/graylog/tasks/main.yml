@@ -1,0 +1,30 @@
+---
+- name: Load Graylog configuration
+  include_tasks: config.yml
+  tags: [graylog, graylog_config]
+
+- name: Prepare the system
+  include_tasks: system.yml
+  tags: [graylog, graylog_system]
+
+- name: Prepare the data disk
+  include_tasks: storage.yml
+  tags: [graylog, graylog_storage]
+
+- name: Deploy the Graylog stack
+  include_tasks: compose.yml
+  tags: [graylog, graylog_compose]
+
+- name: Mount the off-site NFS share
+  include_tasks: offsite.yml
+  when: graylog_archive_offsite_enabled | bool
+  tags: [graylog, graylog_offsite]
+
+- name: Install maintenance timers
+  include_tasks: timers.yml
+  tags: [graylog, graylog_timers]
+
+- name: Provision inputs, index sets, streams and pipelines
+  include_tasks: provision.yml
+  when: graylog_provision | bool
+  tags: [graylog, graylog_provision]

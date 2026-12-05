@@ -1,0 +1,15 @@
+rule "opnsense filterlog ipv4 header"
+// Stage 2. IPv4 header, fields 9 to 19:
+// tos,ecn,ttl,id,offset,flags,protocol-id,protocol,length,source,destination
+when
+  to_string($message.application_name) == "filterlog" && to_string($message.fw_ip_version) == "4"
+then
+  let f = split(",", to_string($message.message), 64);
+  set_field("fw_ttl", to_long(f[11]));
+  set_field("fw_ip_flags", f[14]);
+  set_field("fw_protocol_id", to_long(f[15]));
+  set_field("network_transport", lowercase(to_string(f[16])));
+  set_field("fw_ip_length", to_long(f[17]));
+  set_field("source_ip", f[18]);
+  set_field("destination_ip", f[19]);
+end

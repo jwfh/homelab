@@ -1,0 +1,23 @@
+rule "opnsense unbound reply"
+// Stage 1. Reply lines (Log Replies), for example
+// "[37227:5] info: 10.174.4.12 pbs.lemarchant.jacobhouse.ca. A IN NOERROR 0.000000 1 61"
+// Fields after the class: response code, response time in seconds, served from cache (1/0), size.
+when
+  to_string($message.application_name) == "unbound" &&
+  regex("^\\[[0-9]+:[0-9]+\\] (info|reply): [0-9a-fA-F:.]+ [^ ]+ [A-Z0-9]+ [A-Z0-9]+ [A-Z]+ [0-9.]+ [01] [0-9]+$", to_string($message.message)).matches == true
+then
+  let m = regex(
+    pattern: "^\\[[0-9]+:[0-9]+\\] (?:info|reply): ([0-9a-fA-F:.]+) ([^ ]+?)\\.? ([A-Z0-9]+) ([A-Z0-9]+) ([A-Z]+) ([0-9.]+) ([01]) ([0-9]+)$",
+    value: to_string($message.message),
+    group_names: ["source_ip", "dns_query", "dns_query_type", "dns_query_class",
+                  "dns_response_code", "dns_response_time", "dns_cached", "dns_response_size"]);
+  set_field("unbound_event", "reply");
+  set_field("source_ip", m["source_ip"]);
+  set_field("dns_query", lowercase(to_string(m["dns_query"])));
+  set_field("dns_query_type", m["dns_query_type"]);
+  set_field("dns_query_class", m["dns_query_class"]);
+  set_field("dns_response_code", m["dns_response_code"]);
+  set_field("dns_response_time", to_double(m["dns_response_time"]));
+  set_field("dns_cached", to_long(m["dns_cached"]));
+  set_field("dns_response_size", to_long(m["dns_response_size"]));
+end

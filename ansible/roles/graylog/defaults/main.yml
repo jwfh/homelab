@@ -1,0 +1,415 @@
+---
+# ---------------------------------------------------------------------------
+# Configuration source
+# ---------------------------------------------------------------------------
+# Secrets and the public host name come from a JSON document, first match wins:
+#   1. graylog_config_local_file on the controller (gitignored, for development)
+#   2. SSM parameter /homelab/<site>/graylog-configuration
+# See roles/graylog/README.md for the schema.
+graylog_config_local_file: "{{ playbook_dir }}/inventory/graylog-configuration.local.json"
+graylog_ssm_parameter_name: "/homelab/{{ ansible_site }}/graylog-configuration"
+
+# ---------------------------------------------------------------------------
+# Images
+# ---------------------------------------------------------------------------
+graylog_image: graylog/graylog
+graylog_image_tag: "7.2.3"
+graylog_datanode_image: graylog/graylog-datanode
+graylog_datanode_image_tag: "7.2.3"
+graylog_mongodb_image: mongo
+graylog_mongodb_image_tag: "7.0.25"
+graylog_syslog_ng_image: balabit/syslog-ng
+graylog_syslog_ng_image_tag: "4.13.0"
+
+# ---------------------------------------------------------------------------
+# Paths
+# ---------------------------------------------------------------------------
+graylog_project_dir: /opt/graylog        # compose file, .env, helper scripts
+graylog_data_dir: /srv/graylog           # LV "data": indices, MongoDB, journal
+graylog_archive_dir: /srv/graylog-archive  # LV "archive": raw syslog, mongodump
+
+# ---------------------------------------------------------------------------
+# Data disk (LVM on the whole disk, two XFS volumes, the rest left free)
+# ---------------------------------------------------------------------------
+# "auto": use the single unused whole disk whose size is between the two limits.
+# Anything else is taken as a device path, for example /dev/sdb.
+graylog_data_device: auto
+graylog_data_disk_min_gib: 400
+graylog_data_disk_max_gib: 700
+graylog_vg_name: vg_graylog
+# The archive volume only holds files until they are copied to NFS and 30 days have passed
+# (see the off-site settings below), so it can be small. It is created first. The data volume
+# then takes everything that is left in the volume group. When the disk is grown later, run
+# pvresize on the host and re-run the playbook: the data volume and its filesystem grow too.
+graylog_archive_lv_size: 40g
+graylog_data_lv_size: 100%FREE
+graylog_mount_options: noatime,nodev,nosuid
+
+# ---------------------------------------------------------------------------
+# Runtime IDs (image defaults) and sizing
+# ---------------------------------------------------------------------------
+graylog_mongodb_uid: 999
+graylog_datanode_uid: 999
+graylog_server_uid: 1100
+# 34 is the "backup" user on Debian and the owner of the NFS export, so the same files can
+# be read, copied and removed locally and written on the share without any ID mapping.
+graylog_archive_uid: 34
+
+# Sized for an 8 GiB VM. Heaps add up to about 4.3 GiB (OpenSearch 2, Data Node process
+# 0.75, Graylog 1, MongoDB cache 0.5). JVM overhead takes most of another GiB and the rest
+# is the file cache that OpenSearch searches depend on. Never set the OpenSearch heap to
+# more than half the RAM.
+graylog_datanode_heap: 2g
+graylog_datanode_java_opts: "-Xms768m -Xmx768m"
+graylog_server_java_opts: "-Xms1g -Xmx1g"
+graylog_mongodb_cache_gb: 0.5
+graylog_journal_max_size: 2gb
+# An 8 GiB VM reports about 7,800 MB. Raise this if you raise the heaps.
+graylog_min_memory_mb: 7500
+
+# ---------------------------------------------------------------------------
+# Network
+# ---------------------------------------------------------------------------
+graylog_http_port: 9000
+# Reverse proxies allowed to set X-Forwarded-For (ratchet, internal HAProxy).
+graylog_trusted_proxies: 10.174.12.16/32
+# Raw archive receiver. Every source sends here as well as to its Graylog input.
+graylog_archive_port: 1520
+
+# One syslog input pair (UDP and TCP), stream, index set and pipeline per source.
+#   port           host and container port for the Graylog input
+#   rotation_gib   size at which an index is rotated
+#   max_indices    indices kept (ceiling per source = rotation_gib * max_indices)
+#   rules          pipeline rule files in roles/graylog/templates/pipeline_rules. Either a
+#                  name (runs in stage 1) or { name: ..., stage: N }. Fields set in one
+#                  stage can be used by rules in later stages. Drop rules run in stage 0.
+#   drop           optional list of filters. Each has a name, a description and a 'when'
+#                  condition in Graylog's pipeline rule language. Matching messages are
+#                  discarded before they are stored or indexed (the raw archive keeps them).
+graylog_sources:
+  - name: opnsense
+    title: OPNsense
+    port: 1514
+    rotation_gib: 10
+    max_indices: 12
+    rules:
+      - opnsense_filterlog                          # stage 1: rule, interface, action, ...
+      - { name: opnsense_filterlog_ipv4, stage: 2 } # IP header, source/destination
+      - { name: opnsense_filterlog_ipv6, stage: 2 }
+      - { name: opnsense_filterlog_tcp4, stage: 3 } # ports and TCP details
+      - { name: opnsense_filterlog_tcp6, stage: 3 }
+      - { name: opnsense_filterlog_udp4, stage: 3 }
+      - { name: opnsense_filterlog_udp6, stage: 3 }
+      - { name: opnsense_filterlog_icmp4, stage: 3 }
+      - opnsense_unbound_level                      # stage 1: Unbound level and text
+      - opnsense_unbound_query                      # stage 1: client, name, type
+      - opnsense_unbound_reply                      # stage 1: response code, time, size
+      - { name: opnsense_unbound_domain, stage: 2 } # example.com from www.example.com
+      - { name: opnsense_filterlog_interface_name, stage: 2 } # ixl0_vlan30 -> WORK
+      - opnsense_dhcp_event                         # stage 1: DHCPACK, interface
+      - opnsense_dhcp_lease                         # stage 1: address and MAC
+      - opnsense_dhcp_mac_only                      # stage 1: MAC (DISCOVER)
+      - opnsense_dhcp_hostname                      # stage 1: host name on DHCPACK
+      - opnsense_dhcp_reason                        # stage 1: reason on NAK and DECLINE
+      - { name: opnsense_dhcp_interface_name, stage: 2 } # lagg0_vlan60 -> USR
+    drop:
+      - name: unbound_postgres_lookups
+        description: >-
+          Unbound query lines from 10.174.13.1 for postgres.lemarchant.jacobhouse.ca
+        when: >-
+          to_string($message.application_name) == "unbound" &&
+          regex("^\\[[0-9]+:[0-9]+\\] info: 10\\.174\\.13\\.1 postgres(\\.lemarchant\\.jacobhouse\\.ca)?\\. [A-Z0-9]+ IN$", to_string($message.message)).matches == true
+      - name: unbound_proxmox_backup_server_lookups
+        description: >-
+          Unbound query lines from 10.174.4.12 for pbs.lemarchant.jacobhouse.ca
+        when: >-
+          to_string($message.application_name) == "unbound" &&
+          regex("^\\[[0-9]+:[0-9]+\\] info: 10\\.174\\.4\\.12 pbs\\.lemarchant\\.jacobhouse\\.ca\\. [A-Z0-9]+ IN$", to_string($message.message)).matches == true
+      - name: unbound_aaaa_lookups
+        description: >-
+          Unbound AAAA record query lines
+        when: >-
+          to_string($message.application_name) == "unbound" &&
+          regex("^\\[[0-9]+:[0-9]+\\] info: .* AAAA IN$", to_string($message.message)).matches == true
+      - name: filterlog_rule_auto_generated
+        description: >-
+          filterlog lines from the OPNsense rule with tracker 1232f88e5fac29a32501e3f051020cac, the "let out anything from firewall host itself" rule, or ecd3a310894625657c6591b80daa956a, the "Default deny / state violation rule" rule
+        # The tracker is the 4th comma-separated field (rule,sub-rule,anchor,tracker,...).
+        # Drop rules run before the filterlog parser, so this matches the raw message.
+        when: >-
+          to_string($message.application_name) == "filterlog" &&
+          regex("^[^,]*,[^,]*,[^,]*,(1232f88e5fac29a32501e3f051020cac|ecd3a310894625657c6591b80daa956a),", to_string($message.message)).matches == true
+  - name: fortigate
+    title: FortiGate
+    port: 1515
+    rotation_gib: 10
+    max_indices: 7
+    rules:
+      - fortigate_key_value
+    # key_value() returns strings, so without these sum() and avg() fail on byte counts.
+    # Custom field types for the index set: they apply from the next index rotation.
+    field_types:
+      sentbyte: long
+      rcvdbyte: long
+      sentpkt: long
+      rcvdpkt: long
+      duration: long
+      srcport: long
+      dstport: long
+      policyid: long
+      proto: long
+      sessionid: long
+      crscore: long
+  - name: haproxy
+    title: HAProxy
+    port: 1516
+    rotation_gib: 10
+    max_indices: 8
+    rules:
+      - haproxy_http                                   # stage 1: grok-free httplog parser
+      - haproxy_cloudflare_client                      # stage 1: real client from CF-Connecting-IP
+      - { name: haproxy_client_ip, stage: 2 }          # no Cloudflare ("-"): client is the peer
+      - { name: haproxy_http_request, stage: 2 }       # method, url, version
+      - haproxy_http_host                              # stage 1: captured Host header
+      - { name: haproxy_http_host_from_url, stage: 3 } # fallback: host from an absolute URL
+  - name: squid
+    title: Squid
+    port: 1517
+    rotation_gib: 10
+    max_indices: 8
+    rules:
+      - squid_access
+      - { name: squid_http_host, stage: 2 }            # destination site from http_url
+
+# Optional OpenSearch disk watermark override, for example
+#   graylog_datanode_watermarks: { low: 90%, high: 93%, flood_stage: 96% }
+# Not needed with the default sizing (indices stay near 75% of the data volume).
+graylog_datanode_watermarks: {}
+
+# ---------------------------------------------------------------------------
+# Off-site copy of the archive (NFS) and local clean-up
+# ---------------------------------------------------------------------------
+# Every night, after the files are gzipped, finished archive files and MongoDB dumps are
+# copied with rsync to an NFS share. Local copies older than the retention below are then
+# removed, but only if an identical copy (same size) exists on the share. Nothing is ever
+# removed on the share.
+graylog_archive_offsite_enabled: true
+graylog_archive_offsite_server: tiny
+graylog_archive_offsite_export: /mnt/st1/backup/logs/graylog-archive
+# Same path on the client as on the server.
+graylog_archive_offsite_mount: "{{ graylog_archive_offsite_export }}"
+graylog_archive_offsite_mount_options: rw,hard,noatime,_netdev,nofail
+# Earlier mount points of the share. They are unmounted and removed from /etc/fstab.
+graylog_archive_offsite_old_mounts:
+  - /mnt/graylog-archive-offsite
+graylog_archive_offsite_calendar: "*-*-* 04:00:00"
+graylog_archive_local_retention_days: 30
+
+# ---------------------------------------------------------------------------
+# Maintenance
+# ---------------------------------------------------------------------------
+# Only used when the off-site copy is disabled. With it enabled, old dumps are removed by
+# the clean-up above instead.
+graylog_mongodump_keep_days: 14
+
+# systemd service + timer pairs installed on the host.
+graylog_maintenance_jobs:
+  - name: graylog-archive-compress
+    description: Compress finished raw syslog archive files
+    command: "/usr/bin/find {{ graylog_archive_dir }} -type f -name '*.log' -mmin +1500 -exec /usr/bin/gzip {} +"
+    calendar: "*-*-* 03:00:00"
+    user: "{{ graylog_archive_uid }}"
+  - name: graylog-mongodump
+    description: Dump the Graylog MongoDB database
+    command: /usr/local/sbin/graylog-mongodump
+    calendar: "*-*-* 03:30:00"
+
+# Added to the list above when graylog_archive_offsite_enabled is true.
+graylog_offsite_job:
+  name: graylog-archive-offsite
+  description: Copy finished archive files to the NFS share and remove old local copies
+  command: /usr/local/sbin/graylog-archive-offsite
+  calendar: "{{ graylog_archive_offsite_calendar }}"
+  user: "{{ graylog_archive_uid }}"
+  mounts:
+    - "{{ graylog_archive_offsite_mount }}"
+  extra:
+    - TimeoutStartSec=6h
+    - RuntimeMaxSec=6h
+
+# ---------------------------------------------------------------------------
+# OPNsense interface names
+# ---------------------------------------------------------------------------
+# Device name (as logged by filterlog and dnsmasq) -> interface description in OPNsense.
+# fw-opn-1 uses ixl0_vlanN and fw-opn-2 uses lagg0_vlanN for the same VLANs. Taken from the
+# configs in network/ (fw-opn-1 of 2026-12-03, fw-opn-2 of 2026-04-26). Names must not
+# contain spaces or "=". Unknown devices keep their device name.
+graylog_opnsense_interface_names:
+  bce0: WAN
+  bce1: MGMT
+  lo0: Loopback
+  ixl0_vlan10: LAB
+  ixl0_vlan20: VPN
+  ixl0_vlan21: TAIL
+  ixl0_vlan30: WORK
+  ixl0_vlan50: IOT
+  ixl0_vlan60: USR
+  ixl0_vlan70: DMZ
+  ixl0_vlan80: USRS
+  ixl0_vlan100: SYNC
+  lagg0_vlan10: LAB
+  lagg0_vlan20: VPN
+  lagg0_vlan21: TAIL
+  lagg0_vlan30: WORK
+  lagg0_vlan50: IOT
+  lagg0_vlan60: USR
+  lagg0_vlan70: DMZ
+  lagg0_vlan80: USRS
+  lagg0_vlan100: SYNC
+  ovpnc1: NordVPN_PA
+  tailscale0: Tailscale
+  openvpn: OpenVPN
+
+# ---------------------------------------------------------------------------
+# Dashboards
+# ---------------------------------------------------------------------------
+# Built by the provisioning step and rebuilt only when a spec changes (the spec hash is kept
+# in the dashboard description). Edit them here, not in the UI: UI edits to a managed
+# dashboard are overwritten the next time its spec changes.
+#   title, summary, description
+#   previous_titles earlier titles; a dashboard found under one is renamed in place
+#   stream          source name from graylog_sources
+#   query           dashboard search bar; every widget is filtered by it. Add for example
+#                   "AND source_ip:10.174.13.1" in the UI to look at one client.
+#   range_seconds   default time range
+#   widgets         title, pos [column, row, width, height] on a 12-column grid, and either
+#                   type: messages with fields, or an aggregation with:
+#                     time: true       x axis over time
+#                     rows / columns   fields to group by (rows can hold several fields)
+#                     series           count(), sum(f), avg(f), min(f), max(f), card(f), percentile(f,95)
+#                     sort             series to sort by (default: the first)
+#                     limit            groups shown (default 15)
+#                     viz              table, bar, pie, line, area or numeric
+#                     query            extra filter for this widget only
+graylog_dashboards_enabled: true
+graylog_dashboards:
+  - title: DNS queries (Unbound)
+    summary: Who queries what on the OPNsense resolvers
+    stream: opnsense
+    query: application_name:unbound
+    range_seconds: 86400
+    widgets:
+      - { title: Queries over time, time: true, viz: line, query: "unbound_event:query", pos: [1, 1, 12, 3] }
+      - { title: Most requested names, rows: [dns_query], limit: 25, query: "unbound_event:query", pos: [1, 4, 4, 6] }
+      - { title: Most requested domains, rows: [dns_domain], limit: 25, query: "unbound_event:query", pos: [5, 4, 4, 6] }
+      - { title: Most active clients, rows: [source_ip], series: ["count()", "card(dns_query)"], limit: 25, query: "unbound_event:query", pos: [9, 4, 4, 6] }
+      - { title: Query types, rows: [dns_query_type], viz: pie, query: "unbound_event:query", pos: [1, 10, 4, 4] }
+      - { title: Names per client, rows: [source_ip, dns_query], limit: 50, query: "unbound_event:query", pos: [5, 10, 8, 4] }
+      - { title: Failed lookups (needs Log Replies), rows: [dns_response_code, dns_query], limit: 25, query: "unbound_event:reply AND NOT dns_response_code:NOERROR", pos: [1, 14, 6, 4] }
+      - { title: Unbound warnings and errors, rows: [unbound_level, unbound_text], limit: 25, query: "unbound_level:(error OR warning)", pos: [7, 14, 6, 4] }
+      - { title: Recent queries, type: messages, fields: [timestamp, source_ip, dns_query, dns_query_type], query: "unbound_event:query", pos: [1, 18, 12, 6] }
+
+  - title: Web traffic (HAProxy)
+    summary: Requests to the sites behind ratchet and arcee
+    stream: haproxy
+    query: "_exists_:haproxy_backend"
+    range_seconds: 86400
+    widgets:
+      - { title: Requests per site over time, time: true, columns: [http_host], column_limit: 8, viz: line, pos: [1, 1, 12, 3] }
+      - { title: Busiest sites, rows: [http_host], series: ["count()", "sum(http_bytes)", "card(client_ip)"], limit: 25, pos: [1, 4, 6, 6] }
+      - { title: Most active clients, rows: [client_ip], series: ["count()", "card(http_host)", "sum(http_bytes)"], limit: 25, pos: [7, 4, 6, 6] }
+      - { title: Clients per site, rows: [http_host, client_ip], limit: 50, pos: [1, 10, 8, 5] }
+      - { title: Status codes, rows: [http_status_code], viz: pie, pos: [9, 10, 4, 5] }
+      - { title: Errors (5xx) over time, time: true, columns: [http_host], column_limit: 8, viz: bar, query: "http_status_code:>=500", pos: [1, 15, 6, 4] }
+      - { title: Slowest sites (ms), rows: [http_host], series: ["percentile(haproxy_time_total,95)", "avg(haproxy_time_total)", "count()"], limit: 15, pos: [7, 15, 6, 4] }
+      - { title: Through Cloudflare, rows: [haproxy_via_cloudflare], viz: pie, pos: [1, 19, 4, 4] }
+      - { title: Recent errors (4xx and 5xx), type: messages, fields: [timestamp, client_ip, http_host, http_status_code, http_method, http_url], query: "http_status_code:>=400", pos: [5, 19, 8, 6] }
+      # Traffic from the Internet only: requests that came through Cloudflare (a real
+      # CF-Connecting-IP in the log line), on either proxy. Cloudflare is the only public ingress.
+      - { title: "Internet: requests per site over time", time: true, columns: [http_host], column_limit: 8, viz: line, query: "haproxy_via_cloudflare:true", pos: [1, 25, 12, 3] }
+      - { title: "Internet: requests by site", rows: [http_host], series: ["count()", "card(client_ip)", "sum(http_bytes)"], limit: 25, query: "haproxy_via_cloudflare:true", pos: [1, 28, 6, 6] }
+      - { title: "Internet: most active clients", rows: [client_ip], series: ["count()", "card(http_host)", "sum(http_bytes)"], limit: 25, query: "haproxy_via_cloudflare:true", pos: [7, 28, 6, 6] }
+      - { title: "Internet: recent requests", type: messages, fields: [timestamp, client_ip, http_host, http_status_code, http_method, http_url], query: "haproxy_via_cloudflare:true", pos: [1, 34, 12, 6] }
+
+  - title: Proxy traffic (Squid)
+    summary: Requests through the Squid proxy on zephyr
+    stream: squid
+    query: "_exists_:squid_result"
+    range_seconds: 86400
+    widgets:
+      - { title: Requests over time, time: true, viz: line, pos: [1, 1, 12, 3] }
+      - { title: Most visited sites, rows: [http_host], series: ["count()", "sum(http_bytes)", "card(source_ip)"], limit: 25, pos: [1, 4, 6, 6] }
+      - { title: Most active clients, rows: [source_ip], series: ["count()", "sum(http_bytes)", "card(http_host)"], limit: 25, pos: [7, 4, 6, 6] }
+      - { title: Sites per client, rows: [source_ip, http_host], limit: 50, pos: [1, 10, 8, 5] }
+      - { title: Results, rows: [squid_result], viz: pie, pos: [9, 10, 4, 5] }
+      - { title: Denied requests, type: messages, fields: [timestamp, source_ip, http_method, http_url, http_status_code], query: "squid_result:TCP_DENIED", pos: [1, 15, 12, 6] }
+
+  - title: Firewall (OPNsense filterlog)
+    summary: Packets matched by OPNsense rules that have logging on
+    stream: opnsense
+    query: application_name:filterlog
+    range_seconds: 86400
+    widgets:
+      - { title: Events over time by action, time: true, columns: [fw_action], column_limit: 5, viz: bar, pos: [1, 1, 12, 3] }
+      - { title: Actions, rows: [fw_action], viz: pie, pos: [1, 4, 3, 4] }
+      - { title: Protocols, rows: [network_transport], viz: pie, pos: [4, 4, 3, 4] }
+      - { title: Blocks by interface, rows: [fw_interface_name, fw_direction], query: "fw_action:block", limit: 15, pos: [7, 4, 6, 4] }
+      - { title: Most blocked sources, rows: [source_ip], series: ["count()", "card(destination_ip)", "card(destination_port)"], query: "fw_action:block", limit: 25, pos: [1, 8, 6, 6] }
+      - { title: Most blocked destination ports, rows: [network_transport, destination_port], series: ["count()", "card(source_ip)"], query: "fw_action:block", limit: 25, pos: [7, 8, 6, 6] }
+      - { title: Most blocked conversations, rows: [source_ip, destination_ip, destination_port], query: "fw_action:block", limit: 25, pos: [1, 14, 12, 5] }
+      - { title: Rules hit, rows: [fw_rule_number, fw_tracker, fw_interface_name, fw_action], limit: 30, pos: [1, 19, 12, 5] }
+      - { title: Most active passed sources, rows: [source_ip], series: ["count()", "card(destination_ip)"], query: "fw_action:pass", limit: 25, pos: [1, 24, 6, 6] }
+      - { title: Most passed destinations, rows: [destination_ip, destination_port], series: ["count()", "card(source_ip)"], query: "fw_action:pass", limit: 25, pos: [7, 24, 6, 6] }
+      - { title: Recent blocks, type: messages, fields: [timestamp, source, fw_interface_name, fw_direction, source_ip, source_port, destination_ip, destination_port, network_transport, fw_rule_number], query: "fw_action:block", pos: [1, 30, 12, 6] }
+
+  - title: DHCP (OPNsense dnsmasq)
+    summary: Leases handed out by dnsmasq on the OPNsense pair
+    stream: opnsense
+    query: "application_name:dnsmasq-dhcp AND _exists_:dhcp_event"
+    range_seconds: 86400
+    widgets:
+      - { title: DHCP messages over time, time: true, columns: [dhcp_event], column_limit: 8, viz: bar, pos: [1, 1, 12, 3] }
+      - { title: Message types, rows: [dhcp_event], viz: pie, pos: [1, 4, 4, 4] }
+      - { title: Leases by interface, rows: [dhcp_interface_name], series: ["count()", "card(dhcp_mac)"], query: "dhcp_event:DHCPACK", pos: [5, 4, 4, 4] }
+      - { title: Answered by, rows: [source], query: "dhcp_event:DHCPACK", viz: pie, pos: [9, 4, 4, 4] }
+      - { title: Clients (from ACKs), rows: [dhcp_hostname, dhcp_mac, dhcp_ip, dhcp_interface_name], limit: 100, query: "dhcp_event:DHCPACK", pos: [1, 8, 12, 7] }
+      - { title: Most frequent requesters, rows: [dhcp_mac], series: ["count()", "card(dhcp_ip)"], query: "dhcp_event:DHCPREQUEST", limit: 25, pos: [1, 15, 6, 5] }
+      - { title: Clients with more than one address, rows: [dhcp_mac], series: ["card(dhcp_ip)", "count()"], query: "dhcp_event:DHCPACK", limit: 25, pos: [7, 15, 6, 5] }
+      - { title: "Problems: NAK and DECLINE", type: messages, fields: [timestamp, source, dhcp_event, dhcp_interface_name, dhcp_ip, dhcp_mac, dhcp_reason], query: "dhcp_event:(DHCPNAK OR DHCPDECLINE)", pos: [1, 20, 12, 5] }
+      - { title: Recent DHCP messages, type: messages, fields: [timestamp, source, dhcp_event, dhcp_interface_name, dhcp_ip, dhcp_mac, dhcp_hostname], pos: [1, 25, 12, 6] }
+
+  # Field names are FortiOS's own (srcip, dstip, vd, ...), set by fortigate_key_value.
+  # devname tells the firewalls apart (FW-FGT60E-1, FW-FGT30E-1).
+  - title: FortiGate firewalls
+    previous_titles: ["FortiGate (FW-FGT60E-1)"]
+    summary: Traffic and system events from the FortiGate firewalls
+    stream: fortigate
+    query: "_exists_:logid"
+    range_seconds: 86400
+    widgets:
+      # Overview
+      - { title: Events over time by type, time: true, columns: [type], column_limit: 8, viz: bar, pos: [1, 1, 12, 3] }
+      - { title: Firewalls, rows: [devname], viz: pie, pos: [1, 4, 3, 5] }
+      - { title: Levels, rows: [level], viz: pie, pos: [4, 4, 3, 5] }
+      - { title: Log types by firewall and VDOM, rows: [devname, vd, type, subtype], limit: 25, pos: [7, 4, 6, 5] }
+      # Traffic
+      - { title: "Traffic: sessions over time by action", time: true, columns: [action], column_limit: 8, viz: bar, query: "type:traffic", pos: [1, 9, 12, 3] }
+      - { title: "Traffic: top sources", rows: [devname, srcip], series: ["count()", "sum(sentbyte)", "sum(rcvdbyte)", "card(dstip)"], limit: 25, query: "type:traffic", pos: [1, 12, 6, 6] }
+      - { title: "Traffic: top destinations", rows: [devname, dstip, dstport], series: ["count()", "card(srcip)", "sum(rcvdbyte)"], limit: 25, query: "type:traffic", pos: [7, 12, 6, 6] }
+      - { title: "Traffic: interface pairs", rows: [devname, srcintf, dstintf, action], limit: 25, query: "type:traffic", pos: [1, 18, 6, 5] }
+      # Policy IDs are per firewall, so the firewall is part of the row.
+      - { title: "Traffic: policies hit", rows: [devname, vd, policytype, policyid, action], limit: 25, query: "type:traffic", pos: [7, 18, 6, 5] }
+      - { title: "Traffic: applications", rows: [app, appcat], series: ["count()", "sum(sentbyte)", "sum(rcvdbyte)"], limit: 25, query: "type:traffic AND _exists_:app", pos: [1, 23, 6, 5] }
+      - { title: "Traffic: destination countries", rows: [dstcountry], series: ["count()", "card(dstip)"], limit: 25, query: "type:traffic AND _exists_:dstcountry AND NOT dstcountry:Reserved", pos: [7, 23, 6, 5] }
+      - { title: "Traffic: recent denies", type: messages, fields: [timestamp, devname, vd, srcintf, srcip, srccountry, dstintf, dstip, dstport, service, policyid], query: "type:traffic AND action:deny", pos: [1, 28, 12, 6] }
+      # System events
+      - { title: "Events: admin and user activity", type: messages, fields: [timestamp, devname, vd, logdesc, user, ui, action, status, reason, msg], query: "type:event AND subtype:(system OR user) AND _exists_:user", pos: [1, 34, 12, 6] }
+      # Tunnel statistics carry byte counts since the tunnel came up, so max() and not sum().
+      - { title: "Events: VPN tunnels", rows: [devname, vpntunnel, remip, action], series: ["count()", "max(sentbyte)", "max(rcvdbyte)"], limit: 25, query: "type:event AND subtype:vpn", pos: [1, 40, 6, 5] }
+      - { title: "Events: warnings and errors", type: messages, fields: [timestamp, devname, vd, subtype, logdesc, msg], query: "type:event AND level:(warning OR error OR critical OR alert OR emergency)", pos: [7, 40, 6, 5] }
+
+# ---------------------------------------------------------------------------
+# Provisioning of inputs, index sets, streams and pipelines through the API
+# ---------------------------------------------------------------------------
+graylog_provision: true
+graylog_provision_timeout_seconds: 900

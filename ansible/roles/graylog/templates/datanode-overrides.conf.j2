@@ -1,0 +1,4 @@
+# {{ warning_comment[0] }}
+{% for key, value in graylog_datanode_watermarks.items() %}
+cluster.routing.allocation.disk.watermark.{{ key }} = {{ value }}
+{% endfor %}

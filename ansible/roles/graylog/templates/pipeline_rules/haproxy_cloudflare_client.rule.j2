@@ -1,0 +1,16 @@
+rule "haproxy cloudflare client"
+// Stage 1. With haproxy_is_external the line starts with the CF-Connecting-IP header,
+// then "/", then the connecting address:
+//   203.0.113.9/172.70.1.2:51000 [...]   request through Cloudflare: real client 203.0.113.9
+//   -/10.174.2.129:35254 [...]           no header ("-"): handled by "haproxy client ip"
+// source_ip (set by "haproxy http log") stays the connecting address, here a Cloudflare edge.
+when
+  regex("^(?:[^ ]+: )?[0-9a-fA-F.:]+/[0-9a-fA-F.:]+:[0-9]+ \\[", to_string($message.message)).matches == true
+then
+  let m = regex(
+    pattern: "^(?:[^ ]+: )?([0-9a-fA-F.:]+)/[0-9a-fA-F.:]+:[0-9]+ \\[",
+    value: to_string($message.message),
+    group_names: ["client_ip"]);
+  set_field("client_ip", m["client_ip"]);
+  set_field("haproxy_via_cloudflare", true);
+end

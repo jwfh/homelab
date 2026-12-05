@@ -1,0 +1,9 @@
+---
+- name: Graylog server
+  hosts: graylog
+  become: true
+  vars_files:
+    - "inventory/host_variables/{{ ansible_host }}.yml"
+  roles:
+    - base
+    - graylog

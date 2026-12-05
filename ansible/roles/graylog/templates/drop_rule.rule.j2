@@ -1,0 +1,8 @@
+rule "{{ item.0.title }} drop {{ item.1.name }}"
+// {{ item.1.description | default('Drop matching messages before they are stored') }}
+// Managed by Ansible (graylog_sources[{{ item.0.name }}].drop). Raw copies stay in the archive.
+when
+  {{ item.1.when | trim }}
+then
+  drop_message();
+end

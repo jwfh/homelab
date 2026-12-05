@@ -1,0 +1,19 @@
+# {{ warning_comment[0] }}
+[Unit]
+Description={{ item.description }}
+Requires=docker.service
+After=docker.service
+RequiresMountsFor={{ ([graylog_archive_dir] + (item.mounts | default([]))) | join(' ') }}
+
+[Service]
+Type=oneshot
+{% if item.user is defined %}
+User={{ item.user }}
+Group={{ item.user }}
+{% endif %}
+{% for line in item.extra | default([]) %}
+{{ line }}
+{% endfor %}
+ExecStart={{ item.command }}
+Nice=10
+IOSchedulingClass=idle

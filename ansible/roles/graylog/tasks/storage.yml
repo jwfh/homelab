@@ -1,0 +1,145 @@
+---
+# The log disk is one unused whole disk. It becomes the only physical volume of
+# a volume group with two XFS logical volumes:
+#   data     indices, MongoDB, Graylog journal
+#   archive  raw syslog files and MongoDB dumps
+# The archive volume has a fixed size and the data volume takes the rest of the disk.
+#
+# Safety: a disk is only chosen automatically if it has no partitions, no
+# filesystem signature known to udev, no holders and a size in the expected range.
+# lvg also refuses a disk that already carries a signature.
+
+- name: Check whether the volume group already exists
+  command: vgs --noheadings -o vg_name {{ graylog_vg_name }}
+  register: graylog_vg_check
+  changed_when: false
+  failed_when: false
+
+- name: Create the volume group on the log disk
+  when: graylog_vg_check.rc != 0
+  block:
+    - name: Find unused whole disks of the expected size
+      set_fact:
+        graylog_disk_candidates: "{{ graylog_disk_candidates_json | from_json }}"
+      vars:
+        graylog_min_bytes: "{{ graylog_data_disk_min_gib | int * 1024 * 1024 * 1024 }}"
+        graylog_max_bytes: "{{ graylog_data_disk_max_gib | int * 1024 * 1024 * 1024 }}"
+        graylog_disk_candidates_json: >-
+          {%- set out = [] -%}
+          {%- for name, d in ansible_facts.devices.items() -%}
+            {%- set size = (d.sectors | int) * (d.sectorsize | int) -%}
+            {%- if name is match('^(sd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme[0-9]+n[0-9]+)$')
+                   and (d.partitions | default({}) | length) == 0
+                   and (d.holders | default([]) | length) == 0
+                   and (d.removable | default('0')) == '0'
+                   and (d.links.uuids | default([]) | length) == 0
+                   and (d.links.labels | default([]) | length) == 0
+                   and (d.links.masters | default([]) | length) == 0
+                   and size >= (graylog_min_bytes | int)
+                   and size <= (graylog_max_bytes | int) -%}
+              {%- set _ = out.append('/dev/' ~ name) -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{ out | to_json }}
+      when: graylog_data_device == 'auto'
+
+    - name: Use the configured device
+      set_fact:
+        graylog_disk_candidates: ["{{ graylog_data_device }}"]
+      when: graylog_data_device != 'auto'
+
+    - name: Check there is exactly one log disk
+      assert:
+        that: graylog_disk_candidates | length == 1
+        fail_msg: >-
+          Expected exactly one unused disk between {{ graylog_data_disk_min_gib }} and
+          {{ graylog_data_disk_max_gib }} GiB, found {{ graylog_disk_candidates }}.
+          Set graylog_data_device to the right device path in
+          inventory/host_variables/{{ ansible_host }}.yml.
+        quiet: true
+
+    - name: Create the volume group
+      community.general.lvg:
+        vg: "{{ graylog_vg_name }}"
+        pvs: "{{ graylog_disk_candidates }}"
+        state: present
+
+- name: Create the logical volumes
+  community.general.lvol:
+    vg: "{{ graylog_vg_name }}"
+    lv: "{{ item.lv }}"
+    size: "{{ item.size }}"
+    shrink: false
+    state: present
+  # Order matters: the archive is created first so that "100%FREE" for the data volume
+  # means "everything that is left". shrink: false keeps re-runs from touching a volume
+  # that is already larger than the request.
+  loop:
+    - { lv: archive, size: "{{ graylog_archive_lv_size }}" }
+    - { lv: data, size: "{{ graylog_data_lv_size }}" }
+  loop_control:
+    label: "{{ item.lv }}"
+
+- name: Create the filesystems (never reformats an existing filesystem)
+  community.general.filesystem:
+    fstype: xfs
+    dev: "/dev/{{ graylog_vg_name }}/{{ item.lv }}"
+    opts: "-L {{ item.label }}"
+  loop:
+    - { lv: data, label: graylog-data }
+    - { lv: archive, label: graylog-arch }
+  loop_control:
+    label: "{{ item.lv }}"
+
+- name: Mount the filesystems
+  ansible.posix.mount:
+    path: "{{ item.path }}"
+    src: "/dev/{{ graylog_vg_name }}/{{ item.lv }}"
+    fstype: xfs
+    opts: "{{ graylog_mount_options }}"
+    state: mounted
+  loop:
+    - { lv: data, path: "{{ graylog_data_dir }}" }
+    - { lv: archive, path: "{{ graylog_archive_dir }}" }
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Grow the filesystems to fill their volumes (no change when already full size)
+  command: xfs_growfs {{ item }}
+  loop:
+    - "{{ graylog_data_dir }}"
+    - "{{ graylog_archive_dir }}"
+  register: graylog_growfs
+  changed_when: "'data blocks changed' in graylog_growfs.stdout"
+
+- name: Create the service directories with the owners the containers run as
+  file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.uid }}"
+    group: "{{ item.uid }}"
+    mode: "{{ item.mode | default('0750') }}"
+  loop:
+    - { path: "{{ graylog_data_dir }}/mongodb", uid: "{{ graylog_mongodb_uid }}" }
+    - { path: "{{ graylog_data_dir }}/datanode", uid: "{{ graylog_datanode_uid }}" }
+    - { path: "{{ graylog_data_dir }}/graylog", uid: "{{ graylog_server_uid }}" }
+    - { path: "{{ graylog_data_dir }}/graylog/data", uid: "{{ graylog_server_uid }}" }
+    - { path: "{{ graylog_data_dir }}/graylog/journal", uid: "{{ graylog_server_uid }}" }
+    - { path: "{{ graylog_archive_dir }}", uid: "{{ graylog_archive_uid }}", mode: '0755' }
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Create the MongoDB dump directory
+  file:
+    path: "{{ graylog_archive_dir }}/_mongodb"
+    state: directory
+    owner: "{{ graylog_archive_uid }}"
+    group: "{{ graylog_archive_uid }}"
+    mode: '0750'
+
+- name: Hand existing archive files to the archive user
+  command: >-
+    find {{ graylog_archive_dir }} -not -uid {{ graylog_archive_uid }}
+    -exec chown {{ graylog_archive_uid }}:{{ graylog_archive_uid }} {} + -print
+  register: graylog_archive_chown
+  changed_when: graylog_archive_chown.stdout | length > 0

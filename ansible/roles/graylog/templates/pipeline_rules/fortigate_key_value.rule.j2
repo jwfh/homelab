@@ -1,0 +1,13 @@
+rule "fortigate key=value and timestamp"
+when
+  has_field("message") &&
+  regex("date=[0-9]{4}-[0-9]{2}-[0-9]{2} time=[0-9]{2}:[0-9]{2}:[0-9]{2}", to_string($message.message)).matches == true
+then
+  let kv = key_value(value: to_string($message.message), delimiters: " ", kv_delimiters: "=", trim_value_chars: "\"");
+  set_fields(kv);
+  let ts = parse_date(
+    value: concat(to_string(kv.date), concat(" ", to_string(kv.time))),
+    pattern: "yyyy-MM-dd HH:mm:ss",
+    timezone: "{{ graylog_config.timezone }}");
+  set_field("timestamp", ts);
+end

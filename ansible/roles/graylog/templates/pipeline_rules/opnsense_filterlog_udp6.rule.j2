@@ -1,0 +1,13 @@
+rule "opnsense filterlog udp over ipv6"
+// Stage 3. UDP fields after the IPv6 header (from field 17):
+// source-port,destination-port,data-length
+when
+  to_string($message.application_name) == "filterlog" &&
+  to_string($message.fw_ip_version) == "6" &&
+  to_string($message.network_transport) == "udp"
+then
+  let f = split(",", to_string($message.message), 64);
+  set_field("source_port", to_long(f[17]));
+  set_field("destination_port", to_long(f[18]));
+  set_field("fw_data_length", to_long(f[19]));
+end

@@ -1,0 +1,167 @@
+# {{ warning_comment[0] }}
+# {{ warning_comment[2] }}
+#
+# Secrets are read from .env (mode 0600) next to this file.
+name: graylog
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "3"
+
+services:
+  mongodb:
+    container_name: graylog-mongodb
+    image: "{{ graylog_mongodb_image }}:{{ graylog_mongodb_image_tag }}"
+    restart: unless-stopped
+    user: "{{ graylog_mongodb_uid }}:{{ graylog_mongodb_uid }}"
+    command: ["--bind_ip_all", "--wiredTigerCacheSizeGB={{ graylog_mongodb_cache_gb }}"]
+    environment:
+      HOME: /tmp
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD}
+      MONGO_GRAYLOG_PASSWORD: ${MONGO_GRAYLOG_PASSWORD}
+    volumes:
+      - "{{ graylog_data_dir }}/mongodb:/data/db"
+      - "./mongodb-init:/docker-entrypoint-initdb.d:ro"
+    tmpfs:
+      - /tmp
+      - /data/configdb
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    ulimits:
+      nofile:
+        soft: 64000
+        hard: 64000
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --eval 'db.adminCommand(\"ping\").ok' | grep -q 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 8
+      start_period: 30s
+    networks: [graylog]
+    logging: *logging
+
+  datanode:
+    container_name: graylog-datanode
+    image: "{{ graylog_datanode_image }}:{{ graylog_datanode_image_tag }}"
+    hostname: datanode
+    restart: unless-stopped
+    # No "user:" here. The image's entrypoint starts as root, chowns the data directory,
+    # then drops to the 'graylog' user (uid 999) with setpriv. That needs the capabilities below.
+    environment:
+      GRAYLOG_DATANODE_NODE_ID_FILE: /var/lib/graylog-datanode/node-id
+      GRAYLOG_DATANODE_PASSWORD_SECRET: ${GRAYLOG_PASSWORD_SECRET}
+      GRAYLOG_DATANODE_MONGODB_URI: ${MONGODB_URI}
+      GRAYLOG_DATANODE_OPENSEARCH_HEAP: "{{ graylog_datanode_heap }}"
+      JAVA_OPTS: "{{ graylog_datanode_java_opts }}"
+{% if graylog_datanode_watermarks | length > 0 %}
+      GRAYLOG_DATANODE_OPENSEARCH_CONFIGURATION_OVERRIDES_FILE: /etc/graylog/datanode/overrides.conf
+{% endif %}
+    volumes:
+      - "{{ graylog_data_dir }}/datanode:/var/lib/graylog-datanode"
+{% if graylog_datanode_watermarks | length > 0 %}
+      - "./datanode/overrides.conf:/etc/graylog/datanode/overrides.conf:ro"
+{% endif %}
+    # No tmpfs on /tmp: Docker mounts it noexec, and OpenSearch and the JVM unpack native
+    # libraries into the temporary directory.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks: [graylog]
+    logging: *logging
+
+  graylog:
+    container_name: graylog-server
+    image: "{{ graylog_image }}:{{ graylog_image_tag }}"
+    hostname: server
+    restart: unless-stopped
+    entrypoint: ["/usr/bin/tini", "--", "/docker-entrypoint.sh"]
+    user: "{{ graylog_server_uid }}:{{ graylog_server_uid }}"
+    environment:
+      GRAYLOG_NODE_ID_FILE: /usr/share/graylog/data/data/node-id
+      GRAYLOG_PASSWORD_SECRET: ${GRAYLOG_PASSWORD_SECRET}
+      GRAYLOG_ROOT_PASSWORD_SHA2: ${GRAYLOG_ROOT_PASSWORD_SHA2}
+      GRAYLOG_ROOT_TIMEZONE: "{{ graylog_config.timezone }}"
+      GRAYLOG_MONGODB_URI: ${MONGODB_URI}
+      GRAYLOG_HTTP_BIND_ADDRESS: "0.0.0.0:9000"
+      GRAYLOG_HTTP_EXTERNAL_URI: "https://{{ graylog_config.domain_name }}/"
+      GRAYLOG_HTTP_PUBLISH_URI: "http://{{ ansible_host }}:{{ graylog_http_port }}/"
+      GRAYLOG_TRUSTED_PROXIES: "{{ graylog_trusted_proxies }}"
+      GRAYLOG_SELFSIGNED_STARTUP: "true"
+      GRAYLOG_SERVER_JAVA_OPTS: "{{ graylog_server_java_opts }}"
+      GRAYLOG_MESSAGE_JOURNAL_MAX_SIZE: "{{ graylog_journal_max_size }}"
+      GRAYLOG_UDP_RECVBUFFER_SIZES: "1048576"
+    volumes:
+      - "{{ graylog_data_dir }}/graylog:/usr/share/graylog/data"
+    # No tmpfs on /tmp: Docker mounts it noexec, and the JVM unpacks native libraries there.
+    ports:
+      - "{{ graylog_http_port }}:9000/tcp"
+{% for source in graylog_sources %}
+      - "{{ source.port }}:{{ source.port }}/tcp"
+      - "{{ source.port }}:{{ source.port }}/udp"
+{% endfor %}
+    cap_drop: [ALL]
+    # The image's java binary carries a file capability (cap_net_bind_service). With that
+    # capability dropped from the container the binary cannot be executed at all (exit 126).
+    cap_add: [NET_BIND_SERVICE]
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      datanode:
+        condition: service_started
+    networks: [graylog]
+    logging: *logging
+
+  archive:
+    container_name: graylog-archive
+    image: "{{ graylog_syslog_ng_image }}:{{ graylog_syslog_ng_image_tag }}"
+    restart: unless-stopped
+    user: "{{ graylog_archive_uid }}:{{ graylog_archive_uid }}"
+    entrypoint: ["/usr/sbin/syslog-ng"]
+    command:
+      - "-F"
+      - "--no-caps"
+      - "-f"
+      - "/config/syslog-ng.conf"
+      - "--persist-file=/tmp/syslog-ng.persist"
+      - "--pidfile=/tmp/syslog-ng.pid"
+      - "--control=/tmp/syslog-ng.ctl"
+    volumes:
+      - "{{ graylog_archive_dir }}:/archive"
+      - "./syslog-ng/syslog-ng.conf:/config/syslog-ng.conf:ro"
+    tmpfs:
+      - /tmp
+    ports:
+      - "{{ graylog_archive_port }}:5514/tcp"
+      - "{{ graylog_archive_port }}:5514/udp"
+    # The image's own health check looks for the control socket in its default
+    # location. This one uses the socket path set in the command above.
+    healthcheck:
+      test: ["CMD-SHELL", "/usr/sbin/syslog-ng-ctl --control=/tmp/syslog-ng.ctl healthcheck --timeout 5"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    networks: [graylog]
+    logging: *logging
+
+networks:
+  graylog:
+    driver: bridge

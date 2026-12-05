@@ -1,0 +1,7 @@
+// {{ warning_comment[0] }}
+// Runs once, on an empty data directory only. Creates the Graylog application user.
+db.getSiblingDB("graylog").createUser({
+  user: "graylog",
+  pwd: process.env.MONGO_GRAYLOG_PASSWORD,
+  roles: [{ role: "dbOwner", db: "graylog" }]
+});

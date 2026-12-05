@@ -1,0 +1,97 @@
+---
+- name: Create the project directories
+  file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ graylog_project_dir }}", mode: '0750' }
+    - { path: "{{ graylog_project_dir }}/mongodb-init", mode: '0755' }
+    - { path: "{{ graylog_project_dir }}/syslog-ng", mode: '0755' }
+    - { path: "{{ graylog_project_dir }}/datanode", mode: '0755' }
+    - { path: "{{ graylog_project_dir }}/provision", mode: '0750' }
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Write the secrets file
+  template:
+    src: env.j2
+    dest: "{{ graylog_project_dir }}/.env"
+    owner: root
+    group: root
+    mode: '0600'
+  no_log: true
+
+- name: Write the MongoDB first-start script
+  template:
+    src: mongodb-init.js.j2
+    dest: "{{ graylog_project_dir }}/mongodb-init/10-graylog-user.js"
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Write the syslog-ng configuration
+  template:
+    src: syslog-ng.conf.j2
+    dest: "{{ graylog_project_dir }}/syslog-ng/syslog-ng.conf"
+    owner: root
+    group: root
+    mode: '0644'
+  register: graylog_syslog_ng_conf
+
+- name: Write the Data Node override file
+  template:
+    src: datanode-overrides.conf.j2
+    dest: "{{ graylog_project_dir }}/datanode/overrides.conf"
+    owner: root
+    group: root
+    mode: '0644'
+  when: graylog_datanode_watermarks | length > 0
+
+- name: Write the compose file
+  template:
+    src: docker-compose.yml.j2
+    dest: "{{ graylog_project_dir }}/docker-compose.yml"
+    owner: root
+    group: root
+    mode: '0640'
+    validate: "docker compose --env-file {{ graylog_project_dir }}/.env -f %s config --quiet"
+  register: graylog_compose_file
+
+- name: Install the systemd unit that starts the stack at boot
+  template:
+    src: graylog-stack.service.j2
+    dest: /etc/systemd/system/graylog-stack.service
+    owner: root
+    group: root
+    mode: '0644'
+  register: graylog_stack_unit
+
+- name: Reload systemd
+  systemd:
+    daemon_reload: true
+  when: graylog_stack_unit.changed
+
+- name: Enable the stack at boot
+  systemd:
+    name: graylog-stack.service
+    enabled: true
+
+- name: Start or update the containers
+  community.docker.docker_compose_v2:
+    project_src: "{{ graylog_project_dir }}"
+    env_files:
+      - "{{ graylog_project_dir }}/.env"
+    state: present
+    pull: missing
+    remove_orphans: true
+  register: graylog_compose_up
+
+- name: Restart syslog-ng when its configuration changed
+  command: docker restart graylog-archive
+  when:
+    - graylog_syslog_ng_conf.changed
+    - not graylog_compose_up.changed
+  changed_when: true

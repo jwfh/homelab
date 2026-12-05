@@ -1,0 +1,15 @@
+rule "opnsense unbound domain"
+// Stage 2. Groups names under their last two labels, for example
+// www.example.com and api.example.com -> dns_domain = example.com.
+// An approximation: there is no public suffix list, so example.co.uk becomes co.uk.
+// Single-label names (for example "postgres") get no dns_domain.
+when
+  has_field("dns_query") &&
+  regex("[^.]+\\.[^.]+$", to_string($message.dns_query)).matches == true
+then
+  let m = regex(
+    pattern: "([^.]+\\.[^.]+)$",
+    value: to_string($message.dns_query),
+    group_names: ["dns_domain"]);
+  set_field("dns_domain", m["dns_domain"]);
+end

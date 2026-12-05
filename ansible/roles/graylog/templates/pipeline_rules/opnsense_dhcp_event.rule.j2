@@ -1,0 +1,15 @@
+rule "opnsense dhcp event"
+// Stage 1. dnsmasq DHCP lines start with the message type and the interface:
+//   DHCPACK(lagg0_vlan60) 10.174.0.24 58:10:31:f3:4b:31 slate
+//   DHCPDISCOVER(ixl0_vlan50) 74:ac:b9:c6:f5:d2
+when
+  to_string($message.application_name) == "dnsmasq-dhcp" &&
+  regex("^DHCP[A-Z]+\\([^)]+\\)", to_string($message.message)).matches == true
+then
+  let m = regex(
+    pattern: "^(DHCP[A-Z]+)\\(([^)]+)\\)",
+    value: to_string($message.message),
+    group_names: ["dhcp_event", "dhcp_interface"]);
+  set_field("dhcp_event", m["dhcp_event"]);
+  set_field("dhcp_interface", m["dhcp_interface"]);
+end

@@ -1,0 +1,13 @@
+rule "opnsense dhcp mac only"
+// Stage 1. Lines with only a MAC, typically DHCPDISCOVER from a new client:
+//   DHCPDISCOVER(ixl0_vlan50) 74:ac:b9:c6:f5:d2
+when
+  to_string($message.application_name) == "dnsmasq-dhcp" &&
+  regex("^DHCP[A-Z]+\\([^)]+\\) [0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}( |$)", to_string($message.message)).matches == true
+then
+  let m = regex(
+    pattern: "^DHCP[A-Z]+\\([^)]+\\) ([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})(?: |$)",
+    value: to_string($message.message),
+    group_names: ["dhcp_mac"]);
+  set_field("dhcp_mac", lowercase(to_string(m["dhcp_mac"])));
+end

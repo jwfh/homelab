@@ -1,0 +1,59 @@
+---
+- name: Install the replay helper
+  copy:
+    src: graylog-replay
+    dest: /usr/local/sbin/graylog-replay
+    owner: root
+    group: root
+    mode: '0750'
+
+- name: Work out which maintenance jobs to install
+  set_fact:
+    graylog_jobs: >-
+      {{ graylog_maintenance_jobs + ([graylog_offsite_job] if graylog_archive_offsite_enabled | bool else []) }}
+
+- name: Install the MongoDB dump script
+  template:
+    src: graylog-mongodump.sh.j2
+    dest: /usr/local/sbin/graylog-mongodump
+    owner: root
+    group: root
+    mode: '0750'
+
+- name: Install the maintenance service units
+  template:
+    src: graylog-maintenance.service.j2
+    dest: "/etc/systemd/system/{{ item.name }}.service"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: "{{ graylog_jobs }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: graylog_maintenance_services
+
+- name: Install the maintenance timer units
+  template:
+    src: graylog-maintenance.timer.j2
+    dest: "/etc/systemd/system/{{ item.name }}.timer"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: "{{ graylog_jobs }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: graylog_maintenance_timers
+
+- name: Reload systemd
+  systemd:
+    daemon_reload: true
+  when: graylog_maintenance_services.changed or graylog_maintenance_timers.changed
+
+- name: Enable and start the timers
+  systemd:
+    name: "{{ item.name }}.timer"
+    enabled: true
+    state: started
+  loop: "{{ graylog_jobs }}"
+  loop_control:
+    label: "{{ item.name }}"

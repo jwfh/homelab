@@ -1,0 +1,25 @@
+rule "squid access log"
+// Stage 1. Squid native access log lines, with or without a leading syslog tag:
+//   1733200000.123    456 10.174.0.5 TCP_TUNNEL/200 1234 CONNECT example.com:443 - HIER_DIRECT/93.184.216.34 -
+// Plain regular expressions only (no grok patterns).
+when
+  regex("^(?:[^ ]+: )?[0-9]+\\.[0-9]+ +[0-9]+ [^ ]+ [A-Z_]+/[0-9]+ [0-9]+ [^ ]+ [^ ]+ [^ ]+ [A-Z_]+/[^ ]+ [^ ]+$", to_string($message.message)).matches == true
+then
+  let m = regex(
+    pattern: "^(?:[^ ]+: )?([0-9]+)\\.[0-9]+ +([0-9]+) ([^ ]+) ([A-Z_]+)/([0-9]+) ([0-9]+) ([^ ]+) ([^ ]+) ([^ ]+) ([A-Z_]+)/([^ ]+) ([^ ]+)$",
+    value: to_string($message.message),
+    group_names: ["squid_epoch", "squid_elapsed_ms", "source_ip", "squid_result", "http_status_code",
+                  "http_bytes", "http_method", "http_url", "squid_user", "squid_hierarchy",
+                  "squid_upstream", "http_content_type"]);
+  set_field("squid_elapsed_ms", to_long(m["squid_elapsed_ms"]));
+  set_field("source_ip", m["source_ip"]);
+  set_field("squid_result", m["squid_result"]);
+  set_field("http_status_code", to_long(m["http_status_code"]));
+  set_field("http_bytes", to_long(m["http_bytes"]));
+  set_field("http_method", m["http_method"]);
+  set_field("http_url", m["http_url"]);
+  set_field("squid_user", m["squid_user"]);
+  set_field("squid_hierarchy", m["squid_hierarchy"]);
+  set_field("squid_upstream", m["squid_upstream"]);
+  set_field("http_content_type", m["http_content_type"]);
+end

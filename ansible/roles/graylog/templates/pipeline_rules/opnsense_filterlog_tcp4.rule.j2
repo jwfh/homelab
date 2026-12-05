@@ -1,0 +1,15 @@
+rule "opnsense filterlog tcp over ipv4"
+// Stage 3. TCP fields after the IPv4 header (from field 20):
+// source-port,destination-port,data-length,tcp-flags,sequence,ack,window,urg,options
+when
+  to_string($message.application_name) == "filterlog" &&
+  to_string($message.fw_ip_version) == "4" &&
+  to_string($message.network_transport) == "tcp"
+then
+  let f = split(",", to_string($message.message), 64);
+  set_field("source_port", to_long(f[20]));
+  set_field("destination_port", to_long(f[21]));
+  set_field("fw_data_length", to_long(f[22]));
+  set_field("fw_tcp_flags", f[23]);
+  set_field("fw_tcp_window", to_long(f[26]));
+end

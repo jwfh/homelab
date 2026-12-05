@@ -1,0 +1,78 @@
+---
+# NFS share for the off-site copy of the archive. The copy and the local clean-up run from
+# the graylog-archive-offsite timer (see timers.yml).
+#
+# On the NFS server (tiny) the export must allow this host and be writable as uid 34
+# ("backup"), which is also the owner of the local archive files.
+
+- name: Check the NFS server name resolves on this host
+  command: getent hosts {{ graylog_archive_offsite_server }}
+  changed_when: false
+
+# Move off earlier mount points. Stop the copy job first so nothing holds the old path.
+- name: Look for the share at an old mount point
+  command: findmnt --noheadings --mountpoint {{ item }}
+  loop: "{{ graylog_archive_offsite_old_mounts | difference([graylog_archive_offsite_mount]) }}"
+  register: graylog_offsite_old_mounted
+  changed_when: false
+  failed_when: false
+
+- name: Stop the copy job before moving the mount
+  systemd:
+    name: graylog-archive-offsite.service
+    state: stopped
+  when: graylog_offsite_old_mounted.results | selectattr('rc', 'equalto', 0) | list | length > 0
+  failed_when: false
+
+- name: Unmount old mount points and remove them from /etc/fstab
+  ansible.posix.mount:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ graylog_archive_offsite_old_mounts | difference([graylog_archive_offsite_mount]) }}"
+
+- name: Remove the empty old mount point directories
+  # rmdir only removes an empty directory, so this never deletes data.
+  command: rmdir {{ item }}
+  args:
+    removes: "{{ item }}"
+  loop: "{{ graylog_archive_offsite_old_mounts | difference([graylog_archive_offsite_mount]) }}"
+
+- name: Check whether the share is already mounted
+  command: findmnt --noheadings --mountpoint {{ graylog_archive_offsite_mount }}
+  register: graylog_offsite_mounted
+  changed_when: false
+  failed_when: false
+
+# Only touch the directory while nothing is mounted on it. Once the share is mounted the
+# path is the share's root, owned by uid 34 on the NFS server, and root here cannot
+# change it (root squash).
+- name: Create the mount point
+  file:
+    path: "{{ graylog_archive_offsite_mount }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: graylog_offsite_mounted.rc != 0
+
+- name: Mount the NFS share
+  ansible.posix.mount:
+    path: "{{ graylog_archive_offsite_mount }}"
+    src: "{{ graylog_archive_offsite_server }}:{{ graylog_archive_offsite_export }}"
+    fstype: nfs
+    opts: "{{ graylog_archive_offsite_mount_options }}"
+    state: mounted
+
+- name: Install the off-site copy script
+  template:
+    src: graylog-archive-offsite.sh.j2
+    dest: /usr/local/sbin/graylog-archive-offsite
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Check the archive user can write to the share
+  command: >-
+    setpriv --reuid={{ graylog_archive_uid }} --regid={{ graylog_archive_uid }} --clear-groups
+    sh -c 'touch {{ graylog_archive_offsite_mount }}/.write-test && rm -f {{ graylog_archive_offsite_mount }}/.write-test'
+  changed_when: false

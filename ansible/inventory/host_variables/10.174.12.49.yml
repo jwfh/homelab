@@ -1,0 +1,12 @@
+---
+# Host variables for atlantis (Graylog server)
+# IP: 10.174.12.49
+
+# Disk for logs. "auto" picks the single unused whole disk of about 512 GB.
+# Set to a device path such as /dev/sdb to force a specific disk.
+graylog_data_device: auto
+
+# Everything else (images, ports, retention, sizes) has defaults in
+# roles/graylog/defaults/main.yml. Secrets are not stored here: they come from
+# the SSM parameter /homelab/lemarchant/graylog-configuration, or from
+# inventory/graylog-configuration.local.json while developing.

@@ -1,0 +1,15 @@
+rule "haproxy http request line"
+// Stage 2. Splits the request line found by "haproxy http log", for example
+// "GET https://go.jwfh.ca/ HTTP/2.0". Lines such as "<BADREQ>" are left alone.
+when
+  has_field("http_request") &&
+  regex("^[A-Z]+ [^ ]+ HTTP/[0-9.]+$", to_string($message.http_request)).matches == true
+then
+  let m = regex(
+    pattern: "^([A-Z]+) ([^ ]+) (HTTP/[0-9.]+)$",
+    value: to_string($message.http_request),
+    group_names: ["http_method", "http_url", "http_version"]);
+  set_field("http_method", m["http_method"]);
+  set_field("http_url", m["http_url"]);
+  set_field("http_version", m["http_version"]);
+end

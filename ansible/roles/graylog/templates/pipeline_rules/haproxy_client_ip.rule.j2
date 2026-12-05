@@ -1,0 +1,10 @@
+rule "haproxy client ip"
+// Stage 2. Requests that did not come through Cloudflare: the CF-Connecting-IP prefix is
+// "-" (or there is no prefix), so the connecting address is the real client.
+// Runs after stage 1, so client_ip is only missing when Cloudflare did not set it.
+when
+  has_field("haproxy_backend") && has_field("source_ip") && not has_field("client_ip")
+then
+  set_field("client_ip", $message.source_ip);
+  set_field("haproxy_via_cloudflare", false);
+end

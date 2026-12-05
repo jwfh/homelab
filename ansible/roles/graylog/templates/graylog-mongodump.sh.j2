@@ -1,0 +1,17 @@
+#!/bin/sh
+# {{ warning_comment[0] }}
+# Nightly dump of the Graylog MongoDB database (inputs, streams, pipelines, users).
+set -eu
+
+dest="{{ graylog_archive_dir }}/_mongodb"
+out="$dest/graylog-$(date +%F).archive.gz"
+
+docker exec graylog-mongodb sh -c \
+  'mongodump --username graylog --password "$MONGO_GRAYLOG_PASSWORD" --authenticationDatabase graylog --db graylog --archive --gzip' \
+  > "$out.partial"
+mv "$out.partial" "$out"
+chown {{ graylog_archive_uid }}:{{ graylog_archive_uid }} "$out"
+{% if not graylog_archive_offsite_enabled | bool %}
+
+find "$dest" -name '*.archive.gz' -mtime +{{ graylog_mongodump_keep_days }} -delete
+{% endif %}

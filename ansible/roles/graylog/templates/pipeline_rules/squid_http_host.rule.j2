@@ -1,0 +1,13 @@
+rule "squid http host"
+// Stage 2. Destination site from http_url, which is "host:port" for CONNECT (HTTPS) and a
+// full URL for plain HTTP, for example "example.com:443" or "http://deb.debian.org/...".
+when
+  has_field("http_url") &&
+  regex("^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?[^/:\\[\\] ]+", to_string($message.http_url)).matches == true
+then
+  let m = regex(
+    pattern: "^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?([^/:\\[\\] ]+)",
+    value: to_string($message.http_url),
+    group_names: ["http_host"]);
+  set_field("http_host", lowercase(to_string(m["http_host"])));
+end

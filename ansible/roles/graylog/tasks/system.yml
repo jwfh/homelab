@@ -1,0 +1,112 @@
+---
+- name: Check the operating system
+  assert:
+    that:
+      - ansible_distribution == 'Debian'
+      - ansible_distribution_major_version | int >= 13
+    fail_msg: >-
+      The graylog role needs Debian 13 or later. Debian 13 packages Docker Compose v2
+      ('docker-compose'), which provides the 'docker compose' command used here.
+    quiet: true
+
+- name: Check the CPU has AVX
+  command: grep -qw avx /proc/cpuinfo
+  register: graylog_avx_check
+  changed_when: false
+  failed_when: false
+
+- name: Stop early if the CPU has no AVX
+  assert:
+    that: graylog_avx_check.rc == 0
+    fail_msg: >-
+      This VM's CPU does not expose AVX, and MongoDB 5.0 and later (Graylog 7 needs 7.0)
+      crashes with an illegal instruction (exit code 132). In Proxmox set the VM's
+      processor type to 'host' (Hardware > Processor > Type, or 'qm set <vmid> --cpu host'),
+      then stop and start the VM. A reboot from inside the guest is not enough.
+    quiet: true
+
+- name: Stop early if the VM has too little memory
+  assert:
+    that: ansible_memtotal_mb | int >= graylog_min_memory_mb | int
+    fail_msg: >-
+      This VM has {{ ansible_memtotal_mb }} MB of RAM, and the configured heaps need at least
+      {{ graylog_min_memory_mb }} MB (OpenSearch {{ graylog_datanode_heap }}, Graylog
+      '{{ graylog_server_java_opts }}', MongoDB cache {{ graylog_mongodb_cache_gb }} GB).
+      OpenSearch will not start if its heap is close to the physical memory. Give the VM
+      at least 12 GiB in Proxmox and stop/start it, or lower graylog_datanode_heap,
+      graylog_server_java_opts and graylog_min_memory_mb together.
+    quiet: true
+
+- name: Install packages
+  package:
+    name:
+      - lvm2
+      - rsync
+      - nfs-common
+      - xfsprogs
+      - chrony
+      - curl
+      - jq
+      - python3
+      - unattended-upgrades
+    state: present
+
+- name: Keep time accurate (Graylog and the log sources must agree on time)
+  service:
+    name: chrony
+    enabled: true
+    state: started
+
+- name: Trim unused blocks on the data volumes weekly
+  service:
+    name: fstrim.timer
+    enabled: true
+    state: started
+
+- name: Set kernel parameters for OpenSearch and syslog receive buffers
+  ansible.posix.sysctl:
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+    sysctl_file: /etc/sysctl.d/90-graylog.conf
+    sysctl_set: true
+    state: present
+    reload: true
+  loop:
+    - { name: vm.max_map_count, value: "262144" }
+    - { name: vm.swappiness, value: "1" }
+    - { name: net.core.rmem_max, value: "4194304" }
+    - { name: net.core.rmem_default, value: "1048576" }
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Enable automatic security updates (no automatic reboot)
+  copy:
+    dest: /etc/apt/apt.conf.d/52graylog-unattended-upgrades
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      // {{ warning_comment[0] }}
+      Unattended-Upgrade::Automatic-Reboot "false";
+      Unattended-Upgrade::Remove-Unused-Dependencies "true";
+
+- name: Turn on the daily apt update and upgrade run
+  copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+
+- name: Make sure Docker is running
+  service:
+    name: docker
+    enabled: true
+    state: started
+
+- name: Check that 'docker compose' is available
+  command: docker compose version
+  register: graylog_compose_version
+  changed_when: false

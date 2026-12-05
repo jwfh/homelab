@@ -1,0 +1,14 @@
+rule "haproxy http host from url"
+// Stage 3. Fallback when no Host header was captured (lines logged before the capture was
+// added): HTTP/2 requests are logged with the full URL, for example
+// "GET https://go.jwfh.ca/ HTTP/2.0", so the host is taken from http_url.
+when
+  has_field("http_url") && not has_field("http_host") &&
+  regex("^https?://[^/:]+", to_string($message.http_url)).matches == true
+then
+  let m = regex(
+    pattern: "^https?://([^/:]+)",
+    value: to_string($message.http_url),
+    group_names: ["http_host"]);
+  set_field("http_host", lowercase(to_string(m["http_host"])));
+end

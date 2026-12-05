@@ -1,0 +1,14 @@
+rule "opnsense filterlog ipv6 header"
+// Stage 2. IPv6 header, fields 9 to 16:
+// class,flow-label,hop-limit,protocol,protocol-id,length,source,destination
+when
+  to_string($message.application_name) == "filterlog" && to_string($message.fw_ip_version) == "6"
+then
+  let f = split(",", to_string($message.message), 64);
+  set_field("fw_ttl", to_long(f[11]));
+  set_field("network_transport", lowercase(to_string(f[12])));
+  set_field("fw_protocol_id", to_long(f[13]));
+  set_field("fw_ip_length", to_long(f[14]));
+  set_field("source_ip", f[15]);
+  set_field("destination_ip", f[16]);
+end

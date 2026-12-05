@@ -1,0 +1,15 @@
+rule "haproxy http host"
+// Stage 1. The Host header captured by HAProxy ("http-request capture req.hdr(host)") is
+// logged in braces right before the request line, for example
+//   ... 0/0 {go.jwfh.ca} "GET / HTTP/1.1"
+// With several captures the first one is the host: {go.jwfh.ca|curl/8.0}.
+// The port, if any, is removed and the name is lowercased.
+when
+  regex("\\{[^}|:]+(?::[0-9]+)?(?:\\|[^}]*)?\\} \"[^\"]*\"$", to_string($message.message)).matches == true
+then
+  let m = regex(
+    pattern: "\\{([^}|:]+)(?::[0-9]+)?(?:\\|[^}]*)?\\} \"[^\"]*\"$",
+    value: to_string($message.message),
+    group_names: ["http_host"]);
+  set_field("http_host", lowercase(to_string(m["http_host"])));
+end

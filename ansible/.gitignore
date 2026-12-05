@@ -1,0 +1,3 @@
+
+# Local development configuration for the graylog role (real values live in SSM)
+inventory/graylog-configuration.local.json

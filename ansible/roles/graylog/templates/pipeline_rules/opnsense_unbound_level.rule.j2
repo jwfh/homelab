@@ -1,0 +1,15 @@
+rule "opnsense unbound level"
+// Stage 1. Every Unbound line starts with "[pid:thread] level: ", for example
+// "[37227:5] info: ..." or "[37227:0] error: ...".
+when
+  to_string($message.application_name) == "unbound" &&
+  regex("^\\[[0-9]+:[0-9]+\\] [a-z]+: ", to_string($message.message)).matches == true
+then
+  let m = regex(
+    pattern: "^\\[([0-9]+):([0-9]+)\\] ([a-z]+): (.*)$",
+    value: to_string($message.message),
+    group_names: ["unbound_pid", "unbound_thread", "unbound_level", "unbound_text"]);
+  set_field("unbound_thread", to_long(m["unbound_thread"]));
+  set_field("unbound_level", m["unbound_level"]);
+  set_field("unbound_text", m["unbound_text"]);
+end

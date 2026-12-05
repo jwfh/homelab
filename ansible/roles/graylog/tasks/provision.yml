@@ -1,0 +1,122 @@
+---
+# Creates the inputs, index sets, streams and pipelines through the Graylog API.
+# Safe to run repeatedly. To run only this part: --tags graylog_provision
+
+- name: Create the provisioning directories
+  file:
+    path: "{{ graylog_project_dir }}/provision/rules"
+    state: directory
+    owner: root
+    group: root
+    mode: '0750'
+
+- name: Install the provisioning script
+  copy:
+    src: graylog_provision.py
+    dest: "{{ graylog_project_dir }}/provision/graylog_provision.py"
+    owner: root
+    group: root
+    mode: '0750'
+
+- name: Build the list of sources for the plan
+  # Each rule becomes {name, stage}. A plain name is stage 1. Drop rules are stage 0,
+  # so dropped messages skip the parsing rules.
+  set_fact:
+    graylog_plan_sources: >-
+      {%- set rules = [] -%}
+      {%- for r in item.rules -%}
+        {%- set _ = rules.append({'name': r.name, 'stage': r.stage | default(1) | int}
+                                 if r is mapping else {'name': r, 'stage': 1}) -%}
+      {%- endfor -%}
+      {%- for d in item.drop | default([]) -%}
+        {%- set _ = rules.append({'name': 'drop_' ~ item.name ~ '_' ~ d.name, 'stage': 0}) -%}
+      {%- endfor -%}
+      {{ graylog_plan_sources | default([]) + [{
+           'name': item.name,
+           'title': item.title,
+           'port': item.port,
+           'rotation_bytes': (item.rotation_gib | int) * 1024 * 1024 * 1024,
+           'max_indices': item.max_indices | int,
+           'field_types': item.field_types | default({}),
+           'rules': rules
+         }] }}
+  loop: "{{ graylog_sources }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Write the pipeline rules
+  template:
+    src: "pipeline_rules/{{ item }}.rule.j2"
+    dest: "{{ graylog_project_dir }}/provision/rules/{{ item }}.rule"
+    owner: root
+    group: root
+    mode: '0640'
+  loop: >-
+    {{ graylog_plan_sources | map(attribute='rules') | flatten | map(attribute='name')
+       | reject('match', '^drop_') | unique | list }}
+
+- name: Write the drop rules
+  template:
+    src: drop_rule.rule.j2
+    dest: "{{ graylog_project_dir }}/provision/rules/drop_{{ item.0.name }}_{{ item.1.name }}.rule"
+    owner: root
+    group: root
+    mode: '0640'
+  loop: "{{ graylog_sources | subelements('drop', skip_missing=True) }}"
+  loop_control:
+    label: "{{ item.0.name }}: {{ item.1.name }}"
+
+- name: Write the provisioning plan
+  copy:
+    dest: "{{ graylog_project_dir }}/provision/plan.json"
+    owner: root
+    group: root
+    mode: '0640'
+    content: "{{ graylog_plan | to_nice_json }}\n"
+  vars:
+    graylog_plan:
+      rules_dir: "{{ graylog_project_dir }}/provision/rules"
+      # Default time zone of the syslog inputs, for messages without one.
+      timezone: "{{ graylog_config.timezone }}"
+      sources: "{{ graylog_plan_sources }}"
+      dashboards: "{{ graylog_dashboards if graylog_dashboards_enabled | bool else [] }}"
+
+- name: Apply the plan, and show container logs if it fails
+  block:
+    - name: Apply the plan (waits for the Graylog API first)
+      command:
+        argv:
+          - python3
+          - "{{ graylog_project_dir }}/provision/graylog_provision.py"
+          - --plan
+          - "{{ graylog_project_dir }}/provision/plan.json"
+          - --url
+          - "http://127.0.0.1:{{ graylog_http_port }}"
+          - --timeout
+          - "{{ graylog_provision_timeout_seconds }}"
+      environment:
+        GRAYLOG_ADMIN_PASSWORD: "{{ graylog_config.admin_password }}"
+      register: graylog_provision_result
+      changed_when: "'CHANGED' in graylog_provision_result.stdout.split()"
+  rescue:
+    - name: Collect container state and recent logs
+      shell: |
+        docker compose -f {{ graylog_project_dir }}/docker-compose.yml --env-file {{ graylog_project_dir }}/.env ps -a
+        for c in graylog-server graylog-datanode graylog-mongodb; do
+          echo "===== $c (last 40 lines)"
+          docker logs --tail 40 "$c" 2>&1 | cut -c1-400
+        done
+      register: graylog_diag
+      changed_when: false
+      failed_when: false
+
+    - name: Show container state and recent logs
+      debug:
+        msg: "{{ graylog_diag.stdout_lines }}"
+
+    - name: Stop after showing the logs
+      fail:
+        msg: >-
+          Provisioning failed: {{ graylog_provision_result.stderr | default('see above') }}.
+          If the error is an HTTP error from the API, Graylog is running and rejected a request.
+          Otherwise the container logs above usually show why Graylog did not start.

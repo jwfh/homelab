@@ -1,0 +1,44 @@
+---
+- name: Check for a local configuration file
+  delegate_to: localhost
+  become: false
+  stat:
+    path: "{{ graylog_config_local_file }}"
+  register: graylog_local_config
+
+- name: Load configuration from the local file
+  set_fact:
+    graylog_config: "{{ lookup('ansible.builtin.file', graylog_config_local_file) | from_json }}"
+  when: graylog_local_config.stat.exists
+  no_log: true
+
+- name: Load configuration from SSM
+  set_fact:
+    graylog_config: >-
+      {{ lookup('amazon.aws.aws_ssm', graylog_ssm_parameter_name,
+                region=aws_ssm_parameter_region,
+                profile=aws_ssm_parameter_profile) | from_json }}
+  when: not graylog_local_config.stat.exists
+  no_log: true
+
+- name: Check the configuration has every required key
+  assert:
+    that:
+      - graylog_config.domain_name is defined
+      - graylog_config.timezone is defined
+      - graylog_config.password_secret is defined
+      - graylog_config.password_secret | length >= 64
+      - graylog_config.admin_password is defined
+      - graylog_config.admin_password | length >= 12
+      - graylog_config.mongodb_root_password is defined
+      - graylog_config.mongodb_graylog_password is defined
+      - graylog_config.password_secret is match('^[A-Za-z0-9]+$')
+      - graylog_config.mongodb_root_password is match('^[A-Za-z0-9]+$')
+      - graylog_config.mongodb_graylog_password is match('^[A-Za-z0-9]+$')
+    fail_msg: >-
+      graylog configuration is missing a key or a value is invalid. Required:
+      domain_name, timezone, password_secret (64+ letters and digits only),
+      admin_password (12+ characters), mongodb_root_password and
+      mongodb_graylog_password (letters and digits only). See roles/graylog/README.md.
+    quiet: true
+  no_log: true

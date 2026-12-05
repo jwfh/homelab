@@ -1,0 +1,32 @@
+rule "haproxy http log"
+// Stage 1. HAProxy "option httplog" lines, with or without the Cloudflare prefix used on
+// arcee ("<cf-ip>/") and with or without a leading syslog tag ("haproxy[123]: "):
+//   -/10.174.2.129:38958 [03/Dec/2026:22:04:40.734] https~ shlink/impulse... 0/0/2/-1/627 400 0 - - CD-- 1/1/0/0/0 0/0 "GET https://go.jwfh.ca/ HTTP/2.0"
+// Plain regular expressions only (no grok patterns). Every group is always present when
+// the condition matches, so no field is ever set to null.
+when
+  regex("^(?:[^ ]+: )?(?:[^ /]+/)?[0-9a-fA-F.:]+:[0-9]+ \\[[^\\]]+\\] [^ ]+ [^ /]+/[^ ]+ [-+0-9/]+ [0-9]+ \\+?[0-9]+ [^ ]+ [^ ]+ [^ ]+ [-+0-9/]+ [0-9/]+(?: \\{[^}]*\\})* \"[^\"]*\"$", to_string($message.message)).matches == true
+then
+  let m = regex(
+    pattern: "^(?:[^ ]+: )?(?:[^ /]+/)?([0-9a-fA-F.:]+):([0-9]+) \\[([^\\]]+)\\] ([^ ]+) ([^ /]+)/([^ ]+) (-?[0-9]+)/(-?[0-9]+)/(-?[0-9]+)/(-?[0-9]+)/\\+?(-?[0-9]+) ([0-9]+) \\+?([0-9]+) [^ ]+ [^ ]+ ([^ ]+) [-+0-9/]+ [0-9/]+(?: \\{[^}]*\\})* \"([^\"]*)\"$",
+    value: to_string($message.message),
+    group_names: ["source_ip", "source_port", "haproxy_accept_date", "haproxy_frontend",
+                  "haproxy_backend", "haproxy_server", "haproxy_time_request", "haproxy_time_queue",
+                  "haproxy_time_connect", "haproxy_time_response", "haproxy_time_total",
+                  "http_status_code", "http_bytes", "haproxy_termination_state", "http_request"]);
+  set_field("source_ip", m["source_ip"]);
+  set_field("source_port", to_long(m["source_port"]));
+  set_field("haproxy_accept_date", m["haproxy_accept_date"]);
+  set_field("haproxy_frontend", m["haproxy_frontend"]);
+  set_field("haproxy_backend", m["haproxy_backend"]);
+  set_field("haproxy_server", m["haproxy_server"]);
+  set_field("haproxy_time_request", to_long(m["haproxy_time_request"]));
+  set_field("haproxy_time_queue", to_long(m["haproxy_time_queue"]));
+  set_field("haproxy_time_connect", to_long(m["haproxy_time_connect"]));
+  set_field("haproxy_time_response", to_long(m["haproxy_time_response"]));
+  set_field("haproxy_time_total", to_long(m["haproxy_time_total"]));
+  set_field("http_status_code", to_long(m["http_status_code"]));
+  set_field("http_bytes", to_long(m["http_bytes"]));
+  set_field("haproxy_termination_state", m["haproxy_termination_state"]);
+  set_field("http_request", m["http_request"]);
+end

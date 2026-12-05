@@ -1,0 +1,11 @@
+rule "opnsense filterlog icmp over ipv4"
+// Stage 3. First ICMP field after the IPv4 header (field 20): the ICMP type,
+// for example request, reply, unreachport. Later fields depend on the type.
+when
+  to_string($message.application_name) == "filterlog" &&
+  to_string($message.fw_ip_version) == "4" &&
+  to_string($message.network_transport) == "icmp"
+then
+  let f = split(",", to_string($message.message), 64);
+  set_field("fw_icmp_type", f[20]);
+end

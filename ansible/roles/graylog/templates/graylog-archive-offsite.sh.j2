@@ -1,0 +1,43 @@
+#!/bin/sh
+# {{ warning_comment[0] }}
+# Copy finished (gzipped) archive files and MongoDB dumps to the NFS share, then remove local
+# files older than {{ graylog_archive_local_retention_days }} days that have an identical copy on the share.
+# Nothing is ever removed on the share.
+set -eu
+
+src="{{ graylog_archive_dir }}"
+mnt="{{ graylog_archive_offsite_mount }}"
+keep_days={{ graylog_archive_local_retention_days }}
+
+# Never copy into the plain local directory if the share is not mounted.
+# GRAYLOG_OFFSITE_SKIP_MOUNT_CHECK exists for testing only.
+if [ -z "${GRAYLOG_OFFSITE_SKIP_MOUNT_CHECK:-}" ]; then
+  if ! findmnt --noheadings --types nfs,nfs4 --mountpoint "$mnt" >/dev/null; then
+    echo "error: $mnt is not an NFS mount, nothing copied and nothing removed" >&2
+    exit 1
+  fi
+fi
+
+echo "copying finished files from $src to $mnt"
+rsync --recursive --times --prune-empty-dirs \
+  --no-perms --no-owner --no-group \
+  --include='*/' --include='*.gz' --exclude='*' \
+  --timeout=300 --stats \
+  "$src/" "$mnt/"
+
+echo "removing local files older than $keep_days days that have a matching copy on the share"
+find "$src" -type f -name '*.gz' -mtime "+$keep_days" | {
+  removed=0
+  kept=0
+  while IFS= read -r file; do
+    copy="$mnt/${file#"$src"/}"
+    if [ -f "$copy" ] && [ "$(stat -c %s "$file")" = "$(stat -c %s "$copy")" ]; then
+      rm -f -- "$file"
+      removed=$((removed + 1))
+    else
+      echo "keeping $file: no matching copy on the share" >&2
+      kept=$((kept + 1))
+    fi
+  done
+  echo "removed $removed, kept $kept"
+}

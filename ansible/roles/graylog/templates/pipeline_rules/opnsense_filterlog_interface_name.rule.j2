@@ -1,0 +1,13 @@
+rule "opnsense filterlog interface name"
+// Stage 2. fw_interface_name = the OPNsense interface name for fw_interface, for example
+// ixl0_vlan30 -> WORK. Unknown devices keep the device name.
+// Generated from graylog_opnsense_interface_names in roles/graylog/defaults/main.yml.
+when
+  has_field("fw_interface")
+then
+  let names = key_value(
+    value: "{% for dev, name in graylog_opnsense_interface_names.items() %}{{ dev }}={{ name | replace(' ', '_') | replace('=', '_') }}{% if not loop.last %} {% endif %}{% endfor %}",
+    delimiters: " ",
+    kv_delimiters: "=");
+  set_field("fw_interface_name", to_string(names[to_string($message.fw_interface)], to_string($message.fw_interface)));
+end

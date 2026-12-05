@@ -1,0 +1,12 @@
+---
+# Existing behaviour: remap container root to an unprivileged host range.
+# Hosts that bind-mount data owned by fixed numeric IDs (for example Graylog)
+# set this to false and get docker_daemon_config below instead.
+docker_userns_remap: true
+
+docker_daemon_config:
+  log-driver: json-file
+  log-opts:
+    max-size: 50m
+    max-file: "3"
+  live-restore: true

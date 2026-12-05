@@ -14,6 +14,16 @@
     group: root
     mode: '0644'
   notify: restart docker
+  when: docker_userns_remap | bool
+- name: Copy Docker daemon config (no user namespace remapping)
+  copy:
+    content: "{{ docker_daemon_config | to_nice_json }}\n"
+    dest: /etc/docker/daemon.json
+    owner: root
+    group: root
+    mode: '0644'
+  notify: restart docker
+  when: not (docker_userns_remap | bool)
 - name: Install Docker
   package:
     name: docker.io

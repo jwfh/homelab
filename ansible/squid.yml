@@ -4,6 +4,21 @@
   become: true
   vars_files:
     - "inventory/host_variables/{{ ansible_host }}.yml"
+  vars:
+    # Send Squid access logs to Graylog (Squid input) and to the raw archive on atlantis.
+    # Ports must match graylog_sources in roles/graylog/defaults/main.yml.
+    # zephyr is in the VPN zone: OPNsense must pass UDP 1517 and 1520 from 10.174.3.17 to
+    # 10.174.12.49, without the NordVPN gateway or tag.
+    squid_forward_logs: true
+    # FreeBSD syslogd sends RFC 5424: hostname and a timestamp with time zone. Local log
+    # files under /var/log switch to the same format.
+    syslogd_output_format: rfc5424
+    # Needed for forwarding if the host was installed with syslogd_flags="-ss".
+    syslogd_remote_forwarding: true
+    squid_graylog_port: 1517
+    graylog_archive_port: 1520
+    # Squid keeps writing its own access log here as well (cache.log stays at its default).
+    squid_access_log_file: /var/log/squid/access.log
   roles:
     - base
     - squid

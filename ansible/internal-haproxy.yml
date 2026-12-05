@@ -6,6 +6,16 @@
     - "inventory/host_variables/{{ ansible_host }}.yml"
   vars:
     certificate_cn: jwfh.ca
+    # Send HAProxy logs to Graylog (HAProxy input) and to the raw archive on atlantis.
+    # Ports must match graylog_sources in roles/graylog/defaults/main.yml.
+    haproxy_forward_logs: true
+    # FreeBSD syslogd sends RFC 5424: hostname and a timestamp with time zone. Local log
+    # files under /var/log switch to the same format.
+    syslogd_output_format: rfc5424
+    # Needed for forwarding if the host was installed with syslogd_flags="-ss".
+    syslogd_remote_forwarding: true
+    haproxy_graylog_port: 1516
+    graylog_archive_port: 1520
     haproxy_is_external: false
     haproxy_backend_services:
       authentik:
@@ -126,6 +136,14 @@
         domain_name: jellyfin-dev.jwfh.ca
         servers:
           - k8s.lemarchant.jacobhouse.ca
+      graylog:
+        mode: http
+        balance: roundrobin
+        port: 9000
+        domain_name: graylog.jwfh.ca
+        servers:
+          # Address, not a name: HAProxy will not start if a server name does not resolve.
+          - 10.174.12.49
   roles:
     - base
     - haproxy

@@ -1,0 +1,4 @@
+# {{ warning_comment[0] }}
+# Squid access log (local2) to Graylog and to the raw archive.
+local2.*					@{{ graylog_syslog_host }}:{{ squid_graylog_port }}
+local2.*					@{{ graylog_syslog_host }}:{{ graylog_archive_port }}

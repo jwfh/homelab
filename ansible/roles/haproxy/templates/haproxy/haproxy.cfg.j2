@@ -34,6 +34,9 @@ frontend https
     log /dev/log local0
     bind *:443 ssl crt {{ certificates_local_dir }}/{{ certificate_cn }}.pem
     mode http
+    # Log the Host header (appears as {host} before the request line), so Graylog can tell
+    # which site each request was for.
+    http-request capture req.hdr(host) len 64
     http-response set-header server jwfh
     http-request set-header X-Forwarded-Proto https if { ssl_fc }
 {% if haproxy_is_external %}

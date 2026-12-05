@@ -1,0 +1,8 @@
+---
+# Forward HAProxy logs to the Graylog server (see roles/graylog). Off by default so
+# existing hosts are unchanged until the Graylog server is running. Enable per host
+# or group in the inventory with: haproxy_forward_logs: true
+haproxy_forward_logs: false
+# graylog_syslog_host comes from the inventory (the Graylog server address).
+haproxy_graylog_port: 1516
+graylog_archive_port: 1520

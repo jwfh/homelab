@@ -4,6 +4,11 @@
 
 *.err;kern.warning;auth.notice;mail.crit		/dev/console
 local1.*						/var/log/haproxy.log
+{% if haproxy_forward_logs | bool %}
+# Forward HAProxy logs to Graylog (indexed) and to the raw archive.
+local0.*;local1.*					@{{ graylog_syslog_host }}:{{ haproxy_graylog_port }}
+local0.*;local1.*					@{{ graylog_syslog_host }}:{{ graylog_archive_port }}
+{% endif %}
 *.notice;authpriv.none;kern.debug;lpr.info;mail.crit;news.err	/var/log/messages
 security.*					/var/log/security
 auth.info;authpriv.info				/var/log/auth.log

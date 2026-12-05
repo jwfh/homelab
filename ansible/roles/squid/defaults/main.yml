@@ -1,0 +1,11 @@
+---
+# Forward Squid access logs to the Graylog server (see roles/graylog). Off by default so
+# existing hosts are unchanged until the Graylog server is running. Enable per host
+# or group in the inventory with: squid_forward_logs: true
+squid_forward_logs: false
+# graylog_syslog_host comes from the inventory (the Graylog server address).
+squid_graylog_port: 1517
+graylog_archive_port: 1520
+# Declaring any access_log replaces Squid's built-in default, so the file log must be
+# named explicitly. zephyr writes its logs to /var/log/squid (access.log and cache.log).
+squid_access_log_file: /var/log/squid/access.log

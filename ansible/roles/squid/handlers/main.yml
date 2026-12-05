@@ -3,3 +3,7 @@
   service:
     name: squid
     state: restarted
+- name: Restart syslogd
+  service:
+    name: syslogd
+    state: restarted

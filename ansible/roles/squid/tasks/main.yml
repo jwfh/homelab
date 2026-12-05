@@ -4,6 +4,15 @@
     name: squid
     state: present
 
+- name: Make sure the log directory exists
+  # Squid will not start if a log file's directory is missing. The squid user writes here.
+  file:
+    path: "{{ squid_access_log_file | dirname }}"
+    state: directory
+    owner: squid
+    group: squid
+  when: squid_forward_logs | bool
+
 - name: Configure squid to allow only specific subnet
   copy:
     dest: /usr/local/etc/squid/squid.conf
@@ -12,7 +21,25 @@
       http_access allow allowed_subnet
       http_access deny all
       http_port 3128
+      {% if squid_forward_logs | bool %}
+      access_log stdio:{{ squid_access_log_file }} squid
+      access_log syslog:local2.info squid
+      {% endif %}
+    # Syntax check of the new file before it replaces the old one. It does not open the log
+    # files, which is why the task above makes sure their directory exists.
+    validate: /usr/local/sbin/squid -k parse -f %s
   notify: Restart squid
+
+- name: Forward Squid logs to Graylog and the raw archive
+  # A template file, so the separators are real tab characters.
+  template:
+    src: syslog-graylog.conf.j2
+    dest: /etc/syslog.d/graylog.conf
+    owner: root
+    group: wheel
+    mode: '0644'
+  notify: Restart syslogd
+  when: squid_forward_logs | bool
 
 - name: Check if squid is running
   shell: pgrep squid || true

@@ -1,0 +1,25 @@
+{
+  "app": {
+    "domain_name": "graylog.jwfh.ca",
+    "timezone": "America/St_Johns",
+    "password_secret": "<96 random alphanumeric characters, never change after first start>",
+    "root_password_sha2": "<sha256 hex of the admin password>",
+    "mongodb_root_password": "<random alphanumeric>",
+    "mongodb_graylog_password": "<random alphanumeric>"
+  },
+  "ingress": {
+    "class_name": "traefik"
+  },
+  "nfs": {
+    "server": "<HDD TrueNAS host that holds the archive dataset>",
+    "archive_path": "/mnt/pool0/kubernetes/graylog/archive"
+  },
+  "iscsi": {
+    "portal": "10.174.12.125:3260",
+    "iqn": "iqn.2005-10.org.freenas.ctl:graylog-data-volume",
+    "lun": 0,
+    "fs_type": "ext4",
+    "chap_username": "<CHAP user for auth tag 1>",
+    "chap_secret": "<CHAP secret for auth tag 1>"
+  }
+}

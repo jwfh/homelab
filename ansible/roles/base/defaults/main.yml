@@ -1,5 +1,14 @@
 ssm_parameter_names: []
 package_manager_become: true
+# FreeBSD only: syslogd output format (-O). Empty leaves syslogd alone. Set to rfc5424 so
+# forwarded messages include the hostname and a timestamp with time zone (local log files
+# change format as well).
+syslogd_output_format: ''
+# FreeBSD only: allow syslogd to send to remote hosts. Turns "-ss" into "-s".
+syslogd_remote_forwarding: false
+# OS package upgrades and patches (FreeBSD: pkg upgrade, freebsd-update, reboot if needed).
+# Turn off for a quick config-only run: -e manage_os_updates=false
+manage_os_updates: true
 warning_comment:
   - THIS FILE IS MANAGED BY ANSIBLE. CE FICHIER EST GÉRÉ PAR ANSIBLE.
   - 

@@ -24,20 +24,21 @@
   loop: "{{ ssm_parameter_names }}"
 - name: Include tasks/hostname.yml
   include_tasks: tasks/hostname.yml
-  when: manage_hostname
+  when: manage_hostname | bool
 - name: Include tasks/hosts.yml
   include_tasks: tasks/hosts.yml
-  when: manage_hosts_file
+  when: manage_hosts_file | bool
 - name: Include tasks/users.yml
   include_tasks: tasks/users.yml
 - name: Include tasks/os/{{ansible_os_family}}.yml
   include_tasks: tasks/os/{{ansible_os_family}}.yml
+  when: manage_os_updates | bool
 - name: Include tasks/packages.yml
   include_tasks: tasks/packages.yml
-  when: manage_base_packages
+  when: manage_base_packages | bool
 - name: Include tasks/services.yml
   include_tasks: tasks/services.yml
-  when: manage_services
+  when: manage_services | bool
 - name: Include tasks/qemu.yml
   include_tasks: tasks/qemu.yml
   when: 
@@ -49,3 +50,9 @@
 - name: Include tasks/iscsi_disks.yml
   include_tasks: tasks/iscsi_disks.yml
   when: iscsi_disks is defined and iscsi_disks | length > 0
+
+- name: Include tasks/syslogd.yml
+  include_tasks: tasks/syslogd.yml
+  when:
+    - ansible_os_family == 'FreeBSD'
+    - (syslogd_output_format | default('') | length > 0) or (syslogd_remote_forwarding | default(false) | bool)

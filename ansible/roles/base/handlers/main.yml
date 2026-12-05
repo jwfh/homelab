@@ -3,3 +3,7 @@
   service:
     name: sshd
     state: restarted
+- name: Restart syslogd for the new output format
+  service:
+    name: syslogd
+    state: restarted

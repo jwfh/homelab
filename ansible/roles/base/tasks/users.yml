@@ -146,4 +146,4 @@
       loop: "{{ user_key_files.results | subelements('files', {'skip_missing': True}) }}"
       loop_control:
         label: '{{ item.0.item.username }} => {{ item.1.path }}'
-  when: manage_users
+  when: manage_users | bool

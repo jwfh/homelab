@@ -1,0 +1,31 @@
+---
+# FreeBSD syslogd flags.
+# - syslogd_output_format (-O): rfc5424 makes forwarded messages carry the hostname and a
+#   full timestamp with time zone. Local log files change format too.
+# - syslogd_remote_forwarding: true turns "-ss" (no network socket at all, which also
+#   stops forwarding; set by the installer's hardening option) into "-s" (no messages
+#   accepted from the network, sending still allowed).
+# Any other existing flags (for example -b) are kept.
+- name: Read the current syslogd flags
+  command: sysrc -n syslogd_flags
+  register: base_syslogd_flags
+  changed_when: false
+  failed_when: false
+
+- name: Work out the new syslogd flags
+  set_fact:
+    base_syslogd_flags_wanted: >-
+      {%- set f = (base_syslogd_flags.stdout if base_syslogd_flags.rc == 0 else '-s') -%}
+      {%- if syslogd_remote_forwarding | bool -%}
+        {%- set f = f | regex_replace('(?<!\S)-ss(?!\S)', '-s') -%}
+      {%- endif -%}
+      {%- if syslogd_output_format | default('') | length > 0 -%}
+        {%- set f = (f | regex_replace('\s*-O\s*\S+', '') | trim) ~ ' -O ' ~ syslogd_output_format -%}
+      {%- endif -%}
+      {{ f | trim }}
+
+- name: Set the syslogd flags
+  community.general.sysrc:
+    name: syslogd_flags
+    value: "{{ base_syslogd_flags_wanted }}"
+  notify: Restart syslogd for the new output format

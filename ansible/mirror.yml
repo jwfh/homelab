@@ -6,11 +6,16 @@
     - "inventory/host_variables/{{ ansible_host }}.yml"
   vars:
     web_server: nginx
+    # Directory listings as a table with sortable columns, like download.freebsd.org.
+    nginx_fancyindex: true
     sites:
       - domain_name: mirror.jwfh.ca
         autoindex: true
         all_errors_403: true
-    nfs_mounts:
+        # Empty: the default directory under /usr/local/www/sites. The jail sets this.
+        root: "{{ mirror_webroot | default('') }}"
+    nfs_mounts: "{{ mirror_nfs_mounts | default(mirror_default_nfs_mounts) }}"
+    mirror_default_nfs_mounts:
       - server: ritchie
         remote_path: /mnt/default/mirror/www
         local_path: /usr/local/www/sites/mirror.jwfh.ca/www

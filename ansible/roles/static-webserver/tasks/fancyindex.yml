@@ -1,0 +1,97 @@
+---
+# Build ngx-fancyindex as a dynamic module for the installed nginx package.
+# The package is built with --with-compat, so a module compiled from the same nginx
+# version's source loads into it. nginx refuses modules built for another version, so the
+# module is rebuilt whenever the installed nginx version changes.
+
+- name: Get installed nginx version
+  command: nginx -v
+  register: nginx_version_output
+  changed_when: false
+  check_mode: false
+
+- name: Set nginx source version
+  set_fact:
+    nginx_source_version: "{{ nginx_version_output.stderr | regex_search('nginx/([0-9.]+)', '\\1') | first }}"
+
+- name: Check that the nginx source checksum is known
+  assert:
+    that: nginx_source_version in nginx_source_sha256
+    fail_msg: >-
+      No checksum for nginx-{{ nginx_source_version }}.tar.gz. Add it to
+      nginx_source_sha256 in roles/static-webserver/defaults/main.yml.
+
+- name: Set fancyindex build paths
+  set_fact:
+    nginx_fancyindex_src: "{{ nginx_fancyindex_build_dir }}/ngx-fancyindex-{{ nginx_fancyindex_version }}"
+    # One nginx tree per module version, so a module upgrade also gets a clean build.
+    nginx_fancyindex_nginx_src: "{{ nginx_fancyindex_build_dir }}/nginx-{{ nginx_source_version }}-fancyindex-{{ nginx_fancyindex_version }}"
+
+- name: Create fancyindex build directory
+  file:
+    path: "{{ nginx_fancyindex_build_dir }}"
+    state: directory
+    mode: '0755'
+  # Lets check mode run the downloads below, which need the directory to exist.
+  check_mode: false
+
+- name: Download nginx source
+  get_url:
+    url: "https://nginx.org/download/nginx-{{ nginx_source_version }}.tar.gz"
+    dest: "{{ nginx_fancyindex_build_dir }}/nginx-{{ nginx_source_version }}.tar.gz"
+    checksum: "sha256:{{ nginx_source_sha256[nginx_source_version] }}"
+    mode: '0644'
+
+- name: Download ngx-fancyindex source
+  get_url:
+    url: "https://github.com/aperezdc/ngx-fancyindex/releases/download/v{{ nginx_fancyindex_version }}/ngx-fancyindex-{{ nginx_fancyindex_version }}.tar.xz"
+    dest: "{{ nginx_fancyindex_build_dir }}/ngx-fancyindex-{{ nginx_fancyindex_version }}.tar.xz"
+    checksum: "sha256:{{ nginx_fancyindex_sha256 }}"
+    mode: '0644'
+
+# The unarchive module wants GNU tar; the base system's tar handles both formats.
+- name: Extract ngx-fancyindex source
+  command: >-
+    tar -xf {{ nginx_fancyindex_build_dir }}/ngx-fancyindex-{{ nginx_fancyindex_version }}.tar.xz
+    -C {{ nginx_fancyindex_build_dir }}
+  args:
+    creates: "{{ nginx_fancyindex_src }}/config"
+
+- name: Create nginx source directory
+  file:
+    path: "{{ nginx_fancyindex_nginx_src }}"
+    state: directory
+    mode: '0755'
+
+- name: Extract nginx source
+  command: >-
+    tar -xf {{ nginx_fancyindex_build_dir }}/nginx-{{ nginx_source_version }}.tar.gz
+    -C {{ nginx_fancyindex_nginx_src }} --strip-components 1
+  args:
+    creates: "{{ nginx_fancyindex_nginx_src }}/configure"
+
+# The package finds PCRE2 in /usr/local, so configure needs the same paths.
+- name: Build ngx-fancyindex module
+  shell: >-
+    ./configure --with-compat
+    --with-cc-opt='-I /usr/local/include' --with-ld-opt='-L /usr/local/lib'
+    --add-dynamic-module={{ nginx_fancyindex_src }}
+    && make modules
+  args:
+    chdir: "{{ nginx_fancyindex_nginx_src }}"
+    creates: "{{ nginx_fancyindex_nginx_src }}/objs/ngx_http_fancyindex_module.so"
+  # Check mode does not extract the sources, so there is nothing to build or install.
+  when: not ansible_check_mode
+
+- name: Install ngx-fancyindex module
+  copy:
+    src: "{{ nginx_fancyindex_nginx_src }}/objs/ngx_http_fancyindex_module.so"
+    dest: "{{ nginx_modules_dir }}/ngx_http_fancyindex_module.so"
+    remote_src: true
+    owner: root
+    group: wheel
+    mode: '0755'
+  when: not ansible_check_mode
+  notify:
+    - validate nginx configuration
+    - restart nginx

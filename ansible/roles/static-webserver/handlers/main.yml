@@ -1,11 +1,13 @@
 ---
-- name: restart nginx
-  service: name=nginx state=restarted
-  when: web_server == 'nginx'
-
+# Handlers run in the order listed here, so a bad configuration stops the play before
+# the restart.
 - name: validate nginx configuration
   command: nginx -t -c /usr/local/etc/nginx/nginx.conf
   changed_when: false
+  when: web_server == 'nginx'
+
+- name: restart nginx
+  service: name=nginx state=restarted
   when: web_server == 'nginx'
 
 - name: reload nginx

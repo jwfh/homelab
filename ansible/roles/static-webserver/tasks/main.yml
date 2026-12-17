@@ -42,6 +42,13 @@
   loop: '{{ sites }}'
   loop_control:
     label: '{{ item.domain_name }}'
+  # A site with "root" set is served from that directory, which is managed elsewhere (for
+  # example an NFS share whose ownership this role must not change).
+  when: item.root | d('') | length == 0
+
+- name: Build ngx-fancyindex module
+  include_tasks: fancyindex.yml
+  when: nginx_fancyindex
 
 - name: Configure nginx
   template:
@@ -50,7 +57,8 @@
     owner: root
     group: wheel
     mode: '0644'
-  notify: 
+  notify:
+    - validate nginx configuration
     - restart nginx
 
 - name: Start service nginx

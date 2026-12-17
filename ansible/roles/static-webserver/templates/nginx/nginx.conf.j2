@@ -2,6 +2,11 @@
 # {{ line }}
 {% endfor %}
 
+{% if nginx_fancyindex %}
+# Built from source by this role (tasks/fancyindex.yml) for the installed nginx version.
+load_module {{ nginx_modules_dir }}/ngx_http_fancyindex_module.so;
+
+{% endif %}
 worker_processes 1;
 
 events {
@@ -52,7 +57,7 @@ http {
         listen 80;
         server_name "{{ site.domain_name }}";
 
-        root /usr/local/www/sites/{{ site.domain_name }}/www;
+        root {{ site.root if site.root | d('') | length > 0 else '/usr/local/www/sites/' ~ site.domain_name ~ '/www' }};
         
         # Explicitly defined index files
         index index.html index.htm;
@@ -71,7 +76,12 @@ http {
             try_files $uri $uri/ /index.html;
 {% elif site.autoindex | d(False) %}
             # Directory listing enabled
+{% if nginx_fancyindex %}
+            # Table with sortable columns (ngx-fancyindex default theme)
+            fancyindex on;
+{% else %}
             autoindex on;
+{% endif %}
 {% else %}
             # Only serve explicitly existing files
 {% if site.all_errors_403 | d(True) %}

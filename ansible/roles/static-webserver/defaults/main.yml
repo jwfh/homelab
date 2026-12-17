@@ -1,6 +1,20 @@
 ---
 sites: []
 
+# nginx only: show directory listings (sites with autoindex: true) with ngx-fancyindex.
+# The FreeBSD nginx package does not include it, so it is built from source as a dynamic
+# module against the installed nginx version (tasks/fancyindex.yml).
+nginx_fancyindex: false
+nginx_fancyindex_version: 0.6.0
+nginx_fancyindex_sha256: 2846819d4f80df7c753530b2ea93484d41326f5dc5162dc453b92579203c0c32
+# SHA-256 of https://nginx.org/download/nginx-<version>.tar.gz for each nginx version the
+# module may be built against. When pkg upgrades nginx, add the new version here (check the
+# tarball's .asc signature against https://nginx.org/en/pgp_keys.html first).
+nginx_source_sha256:
+  "1.30.8": f867314ada32e717b949930859656c48a72dc6657aec598db58af2f98a40e1c1
+nginx_modules_dir: /usr/local/libexec/nginx
+nginx_fancyindex_build_dir: /usr/local/src/nginx-fancyindex
+
 apache_index_options:
   - Charset=UTF-8
   - FoldersFirst
